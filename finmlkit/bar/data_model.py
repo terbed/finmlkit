@@ -125,6 +125,7 @@ class TradesData:
                  dt_index: Optional[pd.DatetimeIndex] = None,
                  timestamp_unit: Optional[str] = None,
                  preprocess: bool = False,
+                 merge_splits: bool = True,
                  proc_res: Optional[str] = None, name= None):
         """
         Initialize the TradesData with raw trades data.
@@ -139,6 +140,7 @@ class TradesData:
         :param timestamp_unit: (Optional) timestamp unit (e.g., 'ms', 'us', 'ns'); inferred if None.
         :param proc_res: (Optional) processing resolution for timestamps (e.g., 'ms' cuts us to ms resolution).
         :param preprocess: If True, runs the preprocessing pipeline (sorting, merging split trades etc...)
+        :param merge_splits: If True, merge split trades into a single trade
         :param name: Optional name for the trades data instance (logging purposes).
         :raises ValueError: If required columns are missing or timestamp format is invalid.
 
@@ -181,7 +183,8 @@ class TradesData:
                 raise ValueError("id is required if preprocess is True")
             self._convert_timestamps_to_ns()
             self._sort_trades()
-            self._merge_trades()
+            if merge_splits:
+                self._merge_trades()
             self._apply_timestamp_resolution(proc_res)
             if "side" not in self._data.columns:
                 # If side info is not provided, infer it from trades data
