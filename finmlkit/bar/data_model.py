@@ -308,7 +308,10 @@ class TradesData:
         self.discontinuities = []  # Reset discontinuities list
 
         # Sort by ID to inspect data integrity
-        self.data.sort_values(by=['id'], inplace=True)
+        if not self.data.id.is_monotonic_increasing:
+            logger.warning(f"{self.name} | Trades IDs are not monotonic increasing. Sorting by trade IDs for integrity check...")
+            self.data.sort_values(by=['id'], inplace=True)
+
         # Reset index
         self.data.reset_index(drop=True, inplace=True)
 
