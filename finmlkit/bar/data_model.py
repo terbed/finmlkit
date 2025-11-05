@@ -176,6 +176,8 @@ class TradesData:
 
         # Process the trades data
         self.missing_pct = 0
+        self.id_gap_sizes = None
+        self.id_gap_datetimes = None
         self.data_ok = None
         self.discontinuities = []  # List to store discontinuity information
         if preprocess:
@@ -266,6 +268,8 @@ class TradesData:
         # First convert to numeric to handle potential string IDs
         id_diffs = np.diff(self.data['id'].values)
         gap_indices = np.where(id_diffs > 1)[0]
+        self.id_gap_sizes = id_diffs[gap_indices]
+        self.id_gap_datetimes = pd.to_datetime(self.data.timestamp[gap_indices + 1], unit='ns')
         cum_gap_size = 0
         if len(gap_indices) > 0:
             logger.warning(f"{self.name} | Found {len(gap_indices):,} discontinuities in trade IDs. "
