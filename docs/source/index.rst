@@ -25,32 +25,32 @@ FinMLKit documentation
         :target: https://doi.org/10.5281/zenodo.16731879
         :alt: DOI
 
-.. image:: https://img.shields.io/github/actions/workflow/status/quantscious/finmlkit/deploy.yml
-        :target: https://github.com/quantscious/finmlkit
+.. image:: https://img.shields.io/github/actions/workflow/status/terbed/finmlkit/deploy.yml
+        :target: https://github.com/terbed/finmlkit
         :alt: Build Status
 
 .. image:: https://readthedocs.org/projects/finmlkit/badge/?version=latest
         :target: https://finmlkit.readthedocs.io/en/latest/?version=latest
         :alt: Documentation Status
 
-.. image:: https://img.shields.io/github/stars/quantscious/finmlkit.svg
-        :target: https://github.com/quantscious/finmlkit/stargazers
+.. image:: https://img.shields.io/github/stars/terbed/finmlkit.svg
+        :target: https://github.com/terbed/finmlkit/stargazers
         :alt: GitHub Stars
 
-.. image:: https://img.shields.io/github/forks/quantscious/finmlkit.svg
-        :target: https://github.com/quantscious/finmlkit/network
+.. image:: https://img.shields.io/github/forks/terbed/finmlkit.svg
+        :target: https://github.com/terbed/finmlkit/network
         :alt: GitHub Forks
 
-.. image:: https://img.shields.io/github/issues/quantscious/finmlkit.svg
-        :target: https://github.com/quantscious/finmlkit/issues
+.. image:: https://img.shields.io/github/issues/terbed/finmlkit.svg
+        :target: https://github.com/terbed/finmlkit/issues
         :alt: GitHub Issues
 
-.. image:: https://img.shields.io/github/last-commit/quantscious/finmlkit.svg
-        :target: https://github.com/quantscious/finmlkit/commits/main
+.. image:: https://img.shields.io/github/last-commit/terbed/finmlkit.svg
+        :target: https://github.com/terbed/finmlkit/commits/main
         :alt: Last Commit
 
-.. image:: https://codecov.io/gh/quantscious/finmlkit/graph/badge.svg?token=2H6VR817RB
-        :target: https://codecov.io/gh/quantscious/finmlkit
+.. image:: https://codecov.io/gh/terbed/finmlkit/graph/badge.svg?token=2H6VR817RB
+        :target: https://codecov.io/gh/terbed/finmlkit
 
 Welcome to FinMLKit's documentation! This is a Python package for financial machine learning and more broadly quantitative finance.
 

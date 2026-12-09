@@ -4,14 +4,14 @@
 [![Python Versions](https://img.shields.io/pypi/pyversions/finmlkit.svg)](https://pypi.python.org/pypi/finmlkit)
 [![Platforms](https://img.shields.io/badge/Platforms-linux--64,win--64,osx--64-orange.svg?style=flat-square)](https://pypi.python.org/pypi/finmlkit)
 [![PyPI Version](https://img.shields.io/pypi/v/finmlkit.svg)](https://pypi.python.org/pypi/finmlkit)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/quantscious/finmlkit/deploy.yml)](https://github.com/quantscious/finmlkit)
+[![Build Status](https://img.shields.io/github/actions/workflow/status/terbed/finmlkit/deploy.yml)](https://github.com/terbed/finmlkit)
 [![Documentation Status](https://readthedocs.org/projects/finmlkit/badge/?version=latest)](https://finmlkit.readthedocs.io/en/latest/?version=latest)
-[![codecov](https://codecov.io/gh/quantscious/finmlkit/graph/badge.svg?token=2H6VR817RB)](https://codecov.io/gh/quantscious/finmlkit)
+[![codecov](https://codecov.io/gh/terbed/finmlkit/graph/badge.svg?token=2H6VR817RB)](https://codecov.io/gh/terbed/finmlkit)
 [![Total Downloads](https://static.pepy.tech/badge/finmlkit)](https://pepy.tech/project/finmlkit)
-[![GitHub Stars](https://img.shields.io/github/stars/quantscious/finmlkit.svg)](https://github.com/quantscious/finmlkit/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/quantscious/finmlkit.svg)](https://github.com/quantscious/finmlkit/network)
-[![GitHub Issues](https://img.shields.io/github/issues/quantscious/finmlkit.svg)](https://github.com/quantscious/finmlkit/issues)
-[![Last Commit](https://img.shields.io/github/last-commit/quantscious/finmlkit.svg)](https://github.com/quantscious/finmlkit/commits/main)
+[![GitHub Stars](https://img.shields.io/github/stars/terbed/finmlkit.svg)](https://github.com/terbed/finmlkit/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/terbed/finmlkit.svg)](https://github.com/terbed/finmlkit/network)
+[![GitHub Issues](https://img.shields.io/github/issues/terbed/finmlkit.svg)](https://github.com/terbed/finmlkit/issues)
+[![Last Commit](https://img.shields.io/github/last-commit/terbed/finmlkit.svg)](https://github.com/terbed/finmlkit/commits/main)
 ![Contributions](https://img.shields.io/badge/Contributions-Welcome-ff69b4)
 [![MIT License](https://img.shields.io/badge/license-MIT-brightgreen.svg)](https://pypi.python.org/pypi/finmlkit)
 [![DOI](https://zenodo.org/badge/867537116.svg)](https://doi.org/10.5281/zenodo.16731879)
@@ -28,12 +28,12 @@ pip install finmlkit
 
 Or clone the repository and install it locally:
 ```bash
-git clone https://github.com/quantscious/finmlkit.git
+git clone https://github.com/terbed/finmlkit.git
 cd finmlkit
 pip install .
 ```
 
-See the [examples directory](https://github.com/quantscious/finmlkit/tree/main/examples) to learn about the practical usage of the library: how to process trades data and build bars, features, and labels for machine learning models.
+See the [examples directory](https://github.com/terbed/finmlkit/tree/main/examples) to learn about the practical usage of the library: how to process trades data and build bars, features, and labels for machine learning models.
 
 Build your **own crypto database** with `binance2h5.py`, ready to be processed by **FinMLKit**. This script downloads raw trades data from Binance in monthly chunks and processes it into HDF5 format compatible with **FinMLKit**.
 You can find this in the `scripts` directory. Example usage:
@@ -64,7 +64,7 @@ export FMK_CONSOLE_LOGGER_LEVEL=WARNING
 If you want to suppress console output, you can set the `FMK_CONSOLE_LOGGER_LEVEL`, for example, to `WARNING`.
 
 # 🧰 Why FinMLKit?
-**FinMLKit** is an **open-source, lightweight** financial data processing library with a focus on preparing data and labels for ML models. It is specialized for High Frequency Trading (HFT) and building on the most granular data level, the price tick data (raw trades data). This enables the building of intra-bar features (e.g., footprints, flow imbalance) that provide additional information to ML models compared to conventional and ubiquitous OHLCV data. Working with large amount of raw data requires a special design approach to ensure speed and efficiency, which is why FinMLKit is built with **Numba** for high-performance computation and parallelization. To illustrate this, if we were to aggregate raw trades data into OHLCV bars using Pandas, it would take around 60x longer than using FinMLKit. A task that would take 1 minute in Pandas would take approx. 1 second with FinMLKit. In the [performance test notebook](https://github.com/quantscious/finmlkit/tree/main/examples) we did a fun comparison between **FinMLKit** and [MLFinPy](https://github.com/baobach/mlfinpy) regarding bar construction speed and demonstrated a **more than 600x** speedup. This highlights the efficiency and power of FinMLKit for processing large amount of raw financial data.
+**FinMLKit** is an **open-source, lightweight** financial data processing library with a focus on preparing data and labels for ML models. It is specialized for High Frequency Trading (HFT) and building on the most granular data level, the price tick data (raw trades data). This enables the building of intra-bar features (e.g., footprints, flow imbalance) that provide additional information to ML models compared to conventional and ubiquitous OHLCV data. Working with large amount of raw data requires a special design approach to ensure speed and efficiency, which is why FinMLKit is built with **Numba** for high-performance computation and parallelization. To illustrate this, if we were to aggregate raw trades data into OHLCV bars using Pandas, it would take around 60x longer than using FinMLKit. A task that would take 1 minute in Pandas would take approx. 1 second with FinMLKit. In the [performance test notebook](https://github.com/terbed/finmlkit/tree/main/examples) we did a fun comparison between **FinMLKit** and [MLFinPy](https://github.com/baobach/mlfinpy) regarding bar construction speed and demonstrated a **more than 600x** speedup. This highlights the efficiency and power of FinMLKit for processing large amount of raw financial data.
 
 So FinMLKit is built on Python’s Numba for high-performance computation, while using Pandas only as a wrapper for easier handling of data. Numba’s **Just-In-Time (JIT)** compilation allows it to convert Python code into machine code, significantly improving performance, especially in iterative tasks where parallelization can be utilized. In contrast, Pandas, while great for structuring and managing data, is slow and cumbersome for such operations. Therefore, we use Pandas only as a wrapper for handling data, allowing it to shine where it excels, while Numba powers the core algorithmic computations for efficiency and clarity. This way, we can avoid relying on slow and elusive pandas operations and focus on efficient, more explicit codes in the core functions.
 

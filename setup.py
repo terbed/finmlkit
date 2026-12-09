@@ -27,7 +27,7 @@ setup(
     long_description_content_type="text/markdown",
     author="Dániel Terbe",
     author_email="dainel@terbe.dev",
-    url="https://github.com/quantscious/finmlkit",
+    url="https://github.com/terbed/finmlkit",
     license="MIT",
     packages=find_packages(exclude=("tests", "docs")),
     python_requires=">=3.10",
