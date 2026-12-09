@@ -76,7 +76,7 @@ Call to action
 
 If you care about **robust financial ML**—and especially if you publish or rely on research—give FinMLKit a try. Run the benchmarks on your data, pressure-test the event filters and labels, and tell us where the pipeline should go next.
 
-- **GitHub:** https://github.com/quantscious/finmlkit
+- **GitHub:** https://github.com/terbed/finmlkit
 - **Documentation:** https://finmlkit.readthedocs.io/
 - **Zenodo (citable release):** https://zenodo.org/records/16734160
 

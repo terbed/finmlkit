@@ -8,9 +8,9 @@ title: "FinMLKit: A Toolkit for Financial Machine Learning"
 version: 0.1.11
 date-released: 2025-08-08
 doi: 10.5281/zenodo.16731879  # Concept doi for all versions, pointing always to the latest release
-url: "https://github.com/quantscious/finmlkit"
+url: "https://github.com/terbed/finmlkit"
 contributors:
   - entity-type: "organization"
     name: "Contributors to the FinMLKit repository"
-    website: "https://github.com/quantscious/finmlkit/graphs/contributors"
+    website: "https://github.com/terbed/finmlkit/graphs/contributors"
 license: MIT
