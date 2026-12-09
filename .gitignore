@@ -12,3 +12,16 @@ dist/
 *.egg-info/
 .coverage
 coverage.xml
+.DS_Store
+.coverage.*
+
+# sphinx-apidoc output
+docs/source/api/*.rst
+
+# Data and configs written by examples/QuickStartGuide.ipynb
+examples/*.csv
+examples/*.zip
+examples/*.zip.CHECKSUM
+examples/*.h5
+examples/featurekit_*_quickstart.json
+examples/my_fkit.json
