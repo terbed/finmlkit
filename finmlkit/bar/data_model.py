@@ -187,6 +187,8 @@ class TradesData:
             self._sort_trades()
             if merge_splits:
                 self._merge_trades()
+            elif 'is_buyer_maker' in self._data.columns:
+                self._side_from_is_buyer_maker()
             self._apply_timestamp_resolution(proc_res)
             if "side" not in self._data.columns:
                 # If side info is not provided, infer it from trades data
@@ -268,8 +270,8 @@ class TradesData:
         # First convert to numeric to handle potential string IDs
         id_diffs = np.diff(self.data['id'].values)
         gap_indices = np.where(id_diffs > 1)[0]
-        self.id_gap_sizes = id_diffs[gap_indices]
-        self.id_gap_datetimes = pd.to_datetime(self.data.timestamp[gap_indices + 1], unit='ns')
+        self.id_gap_sizes = id_diffs[gap_indices] - 1
+        self.id_gap_datetimes = pd.to_datetime(self.data['timestamp'].values[gap_indices + 1], unit='ns')
         cum_gap_size = 0
         if len(gap_indices) > 0:
             logger.warning(f"{self.name} | Found {len(gap_indices):,} discontinuities in trade IDs. "
@@ -361,6 +363,10 @@ class TradesData:
         })
         if self.is_buyer_maker is not None:
             self._data['side'] = side
+
+    def _side_from_is_buyer_maker(self) -> None:
+        self.is_buyer_maker = self._data.pop('is_buyer_maker').to_numpy(dtype=np.bool_)
+        self._data['side'] = np.where(self.is_buyer_maker, -1, 1).astype(np.int8)
 
     def _convert_timestamps_to_ns(self):
         """
