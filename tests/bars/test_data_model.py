@@ -91,3 +91,31 @@ def test_preprocess_pipeline_and_rounding_and_side_inference(tmp_path):
 
     # environment detector returns a bool
     assert isinstance(_is_notebook_environment(), bool)
+
+
+def test_unmerged_trades_take_side_from_is_buyer_maker():
+    ids = np.arange(6, dtype=np.int64)
+    ts_ms = np.arange(1, 7, dtype=np.int64)
+    falling_px = np.array([100.0, 99.0, 98.0, 97.0, 96.0, 95.0])
+    qty = np.ones(6)
+    taker_buys = np.zeros(6, dtype=bool)
+
+    td = TradesData(ts_ms, falling_px, qty, ids, is_buyer_maker=taker_buys,
+                    preprocess=True, merge_splits=False, timestamp_unit='ms')
+
+    assert td.data['side'].tolist() == [1] * 6
+    assert 'is_buyer_maker' not in td.data.columns
+
+
+def test_id_gap_diagnostics_count_missing_trades_after_duplicates():
+    ids = np.array([0, 1, 1, 2, 10, 11], dtype=np.int64)
+    five_min_ms = 5 * 60_000
+    ts_ms = np.arange(6, dtype=np.int64) * five_min_ms
+    px = np.full(6, 100.0)
+    qty = np.ones(6)
+
+    td = TradesData(ts_ms, px, qty, ids, preprocess=True, timestamp_unit='ms')
+
+    assert td.id_gap_sizes.tolist() == [7]
+    assert list(td.id_gap_datetimes) == [pd.Timestamp('1970-01-01 00:20:00')]
+    assert td.discontinuities[0]['missing_ids'] == 7
