@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Set
+from datetime import timedelta
+from functools import lru_cache
 import importlib
 import inspect
 import numpy as np
-from finmlkit.utils.log import get_logger
 
 from .base import (
     BaseTransform,
@@ -14,17 +15,19 @@ from .base import (
     UnaryOpTransform,
 )
 
-logger = get_logger(__name__)
+# Constructor parameters that finmlkit <= 0.1.12 did not save
+_PARAMS_NOT_SAVED_UNTIL_0_1_12 = {
+    "finmlkit.feature.transforms.ReturnT": "window",
+    "finmlkit.feature.transforms.PctChange": "window",
+    "finmlkit.feature.transforms.EWMST": "half_life",
+    "finmlkit.feature.transforms.BarRate": "window",
+}
 
 # --- Serialization helpers ----------------------------------------------------
 
 def _serialize_value(val: Any) -> Any:
-    """Best-effort JSON-serializable conversion for common types used in transforms."""
-    try:
-        import pandas as pd  # local import to avoid circulars when packaging
-    except Exception:  # pragma: no cover - defensive
-        pd = None
-    if pd is not None and isinstance(val, pd.Timedelta):
+    """JSON-serializable conversion for common types used in transforms."""
+    if isinstance(val, timedelta):
         return {"__timedelta__": True, "seconds": val.total_seconds()}
     if isinstance(val, (str, int, float, bool)) or val is None:
         return val
@@ -32,8 +35,9 @@ def _serialize_value(val: Any) -> Any:
         return [_serialize_value(v) for v in val]
     if isinstance(val, dict):
         return {k: _serialize_value(v) for k, v in val.items()}
-    # Fallback to string repr
-    return str(val)
+    if isinstance(val, np.generic):
+        return val.item()
+    raise TypeError(f"Cannot serialize value of type {type(val).__name__}: {val!r}")
 
 
 def _deserialize_value(val: Any) -> Any:
@@ -86,6 +90,8 @@ _OP_UNARY = {
 }
 
 
+# Cached so that equal op names share one function and reloaded features can reuse each other's output
+@lru_cache
 def _maybe_unary_from_name(name: str):
     # Dynamic clip pattern: clip_<lower>_<upper>, where bounds may be empty
     if name.startswith("clip_"):
@@ -113,9 +119,9 @@ def _maybe_unary_from_name(name: str):
             n = int(name[len(base):])
             return lambda x: x.rolling(window=n).sum()
         if name.startswith("ema"):
-            n = int(name[len("ema"):])
-            # Default to adjust=True (matches Feature.ema default)
-            return lambda x: x.ewm(span=n, adjust=True).mean()
+            n = int(name[len("ema"):].removesuffix("_noadj"))
+            adjust = not name.endswith("_noadj")
+            return lambda x: x.ewm(span=n, adjust=adjust).mean()
         if name.startswith("lag"):
             n = int(name[len("lag"):])
             return lambda x: x.shift(n)
@@ -199,25 +205,21 @@ def transform_to_config(t: BaseTransform) -> Dict[str, Any]:
         return cfg
 
     # Generic: capture constructor parameters by signature names found on instance
-    try:
-        cls = t.__class__
-        sig = inspect.signature(cls.__init__)
-        params = {}
-        for name, p in sig.parameters.items():
-            if name == "self":
-                continue
-            if name == "input_col" and hasattr(t, "requires"):
-                params[name] = t.requires[0]
-            elif name == "input_cols" and hasattr(t, "requires"):
-                params[name] = list(t.requires)
-            elif hasattr(t, name):
-                params[name] = getattr(t, name)
-        cfg["kind"] = "transform"
-        cfg["params"] = {k: _serialize_value(v) for k, v in params.items()}
-    except Exception as e:  # pragma: no cover
-        logger.warning(f"Failed to introspect params for {t}: {e}")
-        cfg["kind"] = "transform"
-        cfg["params"] = {}
+    params = {}
+    for name in inspect.signature(type(t)).parameters:
+        if name == "input_col":
+            params[name] = t.requires[0]
+        elif name == "input_cols":
+            params[name] = list(t.requires)
+        elif hasattr(t, name):
+            params[name] = getattr(t, name)
+        else:
+            raise ValueError(
+                f"Cannot serialize {type(t).__name__}: constructor parameter {name!r} "
+                f"is not stored as an attribute of the same name"
+            )
+    cfg["kind"] = "transform"
+    cfg["params"] = {k: _serialize_value(v) for k, v in params.items()}
     return cfg
 
 
@@ -288,19 +290,13 @@ def transform_from_config(cfg: Dict[str, Any]) -> BaseTransform:
     # Generic transform reconstruction via constructor signature
     cls = _import_class(cfg["class"])  # type: ignore[index]
     params = {k: _deserialize_value(v) for k, v in cfg.get("params", {}).items()}
-    try:
-        obj = cls(**params)
-        return obj
-    except Exception as e:  # fallback: shallow construct without __init__ (best-effort)
-        logger.warning(f"Falling back to shallow reconstruction for {cfg['class']}: {e}")
-        obj = cls.__new__(cls)
-        # Set minimal fields
-        setattr(obj, "requires", cfg.get("requires", []))
-        setattr(obj, "produces", cfg.get("produces", []))
-        # Restore common attributes
-        for k, v in params.items():
-            setattr(obj, k, v)
-        return obj
+    unsaved = _PARAMS_NOT_SAVED_UNTIL_0_1_12.get(cfg["class"])
+    if unsaved is not None and unsaved not in params:
+        raise ValueError(
+            f"Config of {cfg['class']} lacks the parameter {unsaved!r}, which finmlkit <= 0.1.12 did not save. "
+            f"Recreate the config from the original feature definition."
+        )
+    return cls(**params)
 
 
 # --- Graph utilities ----------------------------------------------------------
@@ -358,17 +354,22 @@ def _flatten_requires(t: BaseTransform) -> List[str]:
 
 def build_feature_graph(features: List["Feature"]) -> ComputationGraph:
     g = ComputationGraph()
-    # Map of feature output names for cross-referencing
-    outputs = {str(f.name): f for f in features if isinstance(f.name, (str,))}
+    # Output column -> name of the feature producing it; the first producer wins, as in FeatureKit.build
+    producers: Dict[str, str] = {}
+    for names_of in (lambda f: f.transform.output_name, lambda f: f.name):
+        for f in features:
+            names = names_of(f)
+            for name in [names] if isinstance(names, str) else names:
+                producers.setdefault(name, str(f.name))
 
     def _child_out_names(t: BaseTransform) -> List[str]:
         if isinstance(t, (BinaryOpTransform, MinMaxOpTransform)):
             left_name = t.left.output_name if isinstance(t.left.output_name, str) else str(t.left.output_name)
             right_name = t.right.output_name if isinstance(t.right.output_name, str) else str(t.right.output_name)
-            return [left_name, right_name]
+            return [left_name, right_name] + _child_out_names(t.left) + _child_out_names(t.right)
         if isinstance(t, (UnaryOpTransform, ConstantOpTransform)):
             child_name = t.transform.output_name
-            return [child_name if isinstance(child_name, str) else str(child_name)]
+            return [child_name if isinstance(child_name, str) else str(child_name)] + _child_out_names(t.transform)
         if hasattr(t, "transforms") and isinstance(getattr(t, "transforms", None), (list, tuple)):
             # Link to first step output if it exists among features
             first_out = t.transforms[0].output_name
@@ -384,14 +385,9 @@ def build_feature_graph(features: List["Feature"]) -> ComputationGraph:
             in_node = f"input:{r}"
             g.add_node(in_node)
             g.add_edge(in_node, out_name)
-        # Edges from child transforms if those outputs are also features
-        for child_out in _child_out_names(f.transform):
-            if child_out in outputs and child_out != out_name:
-                g.add_edge(child_out, out_name)
-        # Back-compat: dependencies on other features if require equals other feature's output
-        for other_name in outputs.keys():
-            if other_name == out_name:
-                continue
-            if other_name in reqs:
-                g.add_edge(other_name, out_name)
+        # Edges from features producing a child transform's output or a required column
+        for dependency in _child_out_names(f.transform) + list(reqs):
+            producer = producers.get(dependency, out_name)
+            if producer != out_name:
+                g.add_edge(producer, out_name)
     return g

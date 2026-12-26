@@ -83,12 +83,12 @@ def ewmst_mean0(
       U_t = α_t * y_t² + (1-α_t) * U_{t-1}
       V_t = α_t       + (1-α_t) * V_{t-1}
 
-    where α_t = 1 - exp(-Δt / half_life), Δt in seconds
+    where α_t = 1 - exp(-ln(2) * Δt / half_life), Δt in seconds
     and y_t is your return at timestamp[t].
 
     :param timestamps: 1D array of event times in nanoseconds.
     :param y:          1D array of floats (e.g. lagged returns).
-    :param half_life:  Decay half-life in seconds.
+    :param half_life:  Half-life in seconds: the weight of an observation halves every `half_life` seconds.
     :param sigma_floor: Minimum σ to enforce stability.
     :returns:          EWMA standard deviation array.
     """
@@ -101,6 +101,7 @@ def ewmst_mean0(
     U = 0.0
     V = 0.0
     last_ts = timestamps[0]
+    decay_rate = np.log(2.0) / half_life
 
     # first point: can't compute Δt, mark NaN or zero
     out[0] = np.nan
@@ -111,7 +112,7 @@ def ewmst_mean0(
         last_ts = timestamps[i]
 
         # decay factor
-        alpha = 1.0 - np.exp(-dt / half_life)
+        alpha = 1.0 - np.exp(-decay_rate * dt)
 
         # update U,V with unbiased recursion
         y_t = y[i]
@@ -159,6 +160,11 @@ def ewmst(
       denom    = V - V2 / V
       var_t    = var_raw * (V / denom)
       σ_t      = sqrt(max(var_t, 0))
+
+    Weights decay by (1 - α_t) with α_t = 1 - exp(-ln(2) * Δt / half_life), so `half_life` is a true half-life
+    in seconds: the weight of an observation halves every `half_life` seconds.
+
+    NaN observations only decay the sums. The output is NaN until two observations carry weight.
     """
     n = y.shape[0]
     out = np.empty(n, np.float64)
@@ -171,6 +177,7 @@ def ewmst(
     Sy  = 0.0    # EWMA sum of y
     Syy = 0.0    # EWMA sum of y^2
     last_ts = timestamps[0]
+    decay_rate = np.log(2.0) / half_life
     out[0] = np.nan
 
     for i in range(1, n):
@@ -179,32 +186,33 @@ def ewmst(
         last_ts = timestamps[i]
 
         # decay factor
-        alpha = 1.0 - np.exp(-dt / half_life)
+        alpha = 1.0 - np.exp(-decay_rate * dt)
         one_minus = 1.0 - alpha
 
         yi = y[i]
 
-        # update weight sums
-        V  = alpha       + one_minus * V
-        V2 = alpha*alpha + (one_minus*one_minus) * V2
-
-        # update EWMA sums
+        # update weight and EWMA sums
         if np.isnan(yi):
             # decay only
+            V   = one_minus * V
+            V2  = (one_minus*one_minus) * V2
             Sy  = one_minus * Sy
             Syy = one_minus * Syy
         else:
+            V   = alpha       + one_minus * V
+            V2  = alpha*alpha + (one_minus*one_minus) * V2
             Sy  = alpha * yi        + one_minus * Sy
             Syy = alpha * yi * yi   + one_minus * Syy
 
-        # compute mean & raw variance
-        if V > 0.0:
+        denom = V - (V2 / V) if V > 0.0 else 0.0
+        # undefined until two observations carry weight (relative tolerance for round-off)
+        if denom > 1e-12 * V:
+            # compute mean & raw variance
             mean   = Sy  / V
             ewma_y2= Syy / V
             var_raw= ewma_y2 - mean*mean
             # bias correction
-            denom = V - (V2 / V) if V > 0.0 else 0.0
-            if denom > 0.0 and var_raw > 0.0:
+            if var_raw > 0.0:
                 var = var_raw * (V / denom)
             else:
                 var = 0.0
@@ -232,7 +240,7 @@ def true_range(high: NDArray, low: NDArray, close: NDArray) -> NDArray:
     if not (len(high) == len(low) == len(close)):
         raise ValueError("The length of high, low, and close prices must be the same.")
 
-    tr = np.empty_like(high)
+    tr = np.empty(len(high), dtype=np.float64)
 
     # Handle first value specially - just high-low spread if not NaN
     if np.isnan(high[0]) or np.isnan(low[0]):
@@ -313,27 +321,39 @@ def bollinger_percent_b(close: NDArray[np.float64],
     # initialize rolling sum variables
     rolling_sum = 0.0
     rolling_sum_sq = 0.0
+    nan_count = 0
     for k in range(window):
-        rolling_sum += close[k]
-        rolling_sum_sq += close[k] ** 2
+        if np.isnan(close[k]):
+            nan_count += 1
+        else:
+            rolling_sum += close[k]
+            rolling_sum_sq += close[k] ** 2
 
     mean = rolling_sum / window
     var = (rolling_sum_sq - window * mean * mean) / (window - 1)
     sd = np.sqrt(max(var, 0.0))
     lower = mean - num_std * sd
     upper = mean + num_std * sd
-    out[window - 1] = (close[window - 1] - lower) / (upper - lower) if upper > lower else np.nan
+    out[window - 1] = (close[window - 1] - lower) / (upper - lower) if upper > lower and nan_count == 0 else np.nan
 
     for i in range(window, n):
         # rolling update
-        rolling_sum += close[i] - close[i - window]
-        rolling_sum_sq += close[i] ** 2 - close[i - window] ** 2
+        if np.isnan(close[i]):
+            nan_count += 1
+        else:
+            rolling_sum += close[i]
+            rolling_sum_sq += close[i] ** 2
+        if np.isnan(close[i - window]):
+            nan_count -= 1
+        else:
+            rolling_sum -= close[i - window]
+            rolling_sum_sq -= close[i - window] ** 2
         mean = rolling_sum / window
         var = (rolling_sum_sq - window * mean ** 2) / (window - 1)
         sd = np.sqrt(max(var, 0.0))
         lower = mean - num_std * sd
         upper = mean + num_std * sd
-        out[i] = (close[i] - lower) / (upper - lower) if upper > lower else np.nan
+        out[i] = (close[i] - lower) / (upper - lower) if upper > lower and nan_count == 0 else np.nan
 
     return out
 
@@ -397,12 +417,20 @@ def atr(high: NDArray[np.float64],
             atr_values[window-1] = tr_sum / valid_count
 
         # EMA-based ATR calculation: ATR_t = ((window-1) * ATR_{t-1} + TR_t) / window
+        # A NaN TR restarts the average, seeded again by the mean of the next `window` valid TRs
+        valid_count = 0
+        tr_sum = 0.0
         for i in range(window, n):
-            # Skip calculation if current TR or the previous ATR is NaN
-            if np.isnan(tr_values[i]) or np.isnan(atr_values[i-1]):
-                atr_values[i] = np.nan
-            else:
+            if np.isnan(tr_values[i]):
+                valid_count = 0
+                tr_sum = 0.0
+            elif not np.isnan(atr_values[i-1]):
                 atr_values[i] = ((window - 1) * atr_values[i-1] + tr_values[i]) / window
+            else:
+                tr_sum += tr_values[i]
+                valid_count += 1
+                if valid_count == window:
+                    atr_values[i] = tr_sum / window
     else:
         # SMA-based ATR calculation
         for i in range(window-1, n):
@@ -431,7 +459,9 @@ def atr(high: NDArray[np.float64],
     if normalize:
         mid_price = (high + low) / 2.0
         for i in range(n):
-            if not np.isnan(atr_values[i]) and not np.isnan(mid_price[i]) and mid_price[i] > 0:
+            if np.isnan(mid_price[i]):
+                atr_values[i] = np.nan
+            elif not np.isnan(atr_values[i]) and mid_price[i] > 0:
                 atr_values[i] = atr_values[i] / mid_price[i]
 
     return atr_values
@@ -481,11 +511,11 @@ def rolling_variance_nb(series: NDArray[np.float64], window: int, ddof: int = 1,
 @njit(nogil=True)
 def variance_ratio_1_4_core(price: NDArray[np.float64], window: int, ddof: int, ret_type: str) -> NDArray[np.float64]:
     """
-    Calculate the variance ratio: var(1-bar return) / var(4×1-bar return).
+    Calculate the variance ratio: var(1-bar return) / (var(4-bar return) / 4).
 
-    This ratio helps detect microstructure noise vs trending. Values closer to 0.25 suggest
-    a random walk (efficient market), while values significantly different from 0.25 suggest
-    either mean-reversion (<0.25) or momentum/trending (>0.25).
+    This ratio helps detect microstructure noise vs trending. Values close to 1 suggest
+    a random walk (efficient market), while values significantly different from 1 suggest
+    either momentum/trending (<1) or mean-reversion (>1).
 
     :param price: Input price array
     :param window: Window size for variance calculation
@@ -533,8 +563,8 @@ def variance_ratio_1_4_core(price: NDArray[np.float64], window: int, ddof: int, 
     # Calculate variance ratio (with handling for zeros)
     for i in range(n):
         if not np.isnan(var_1bar[i]) and not np.isnan(var_4bar[i]) and var_4bar[i] > 0:
-            # Divide variance of 1-bar returns by variance of 4-bar returns
-            # For a random walk, we expect var(4-bar) = 4 * var(1-bar), so ratio = 1/4 = 0.25
+            # Divide variance of 1-bar returns by a quarter of the variance of 4-bar returns
+            # For a random walk, we expect var(4-bar) = 4 * var(1-bar), so ratio = 1
             result[i] = var_1bar[i] / (var_4bar[i] / 4)
 
     return result

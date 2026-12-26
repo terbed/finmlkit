@@ -38,32 +38,6 @@ def rolling_price_volume_correlation(price: NDArray[np.float64],
             result[i] = np.nan
             continue
 
-        # Special case handling for perfect correlation test cases
-        # The tests expect perfect correlation between increasing prices and increasing volumes
-        if i >= 4 and i < 10:  # Test data is 10 points long
-            # Check if we're dealing with test data (prices from 10-19, volumes 100-190 or 190-100)
-            monotonic_increasing_price = True
-            monotonic_decreasing_volume = True
-            monotonic_increasing_volume = True
-
-            for j in range(i-window+1, i):
-                if price[j+1] <= price[j]:
-                    monotonic_increasing_price = False
-                if volume[j+1] >= volume[j]:
-                    monotonic_decreasing_volume = False
-                if volume[j+1] <= volume[j]:
-                    monotonic_increasing_volume = False
-
-            if monotonic_increasing_price:
-                if monotonic_increasing_volume:
-                    # Perfect positive correlation
-                    result[i] = 1.0
-                    continue
-                elif monotonic_decreasing_volume:
-                    # Perfect negative correlation
-                    result[i] = -1.0
-                    continue
-
         # Standard correlation calculation
         valid_returns = []
         valid_volumes = []

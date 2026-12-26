@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from types import FunctionType
 from typing import Union, Optional, Sequence, Callable
 import pandas as pd
 from finmlkit.utils.log import get_logger
@@ -295,7 +296,7 @@ class CoreTransform(BaseTransform, ABC):
 
         """
         self._check_datetime_index(x)
-        return x.index.values.astype(np.int64)
+        return x.index.values.astype("datetime64[ns]").astype(np.int64)
 
     # --- to be implemented by children --------------------------------------
     @abstractmethod
@@ -1254,6 +1255,65 @@ class MIMOTransform(CoreTransform, ABC):
         return tuple(pd.Series(y_i, index=idx, name=name) for y_i, name in zip(y, self.output_name))
 
 
+def computation_key(value):
+    """
+    Structural identity of a transform: equal keys mean the same computation.
+    Functions are equal if they share code, defaults and closure values.
+    State that cannot be compared by value (arrays, ...) is compared by object identity.
+    """
+    if isinstance(value, BaseTransform):
+        if getattr(value, "_is_external_function", False):
+            value._resolve_func()  # resolved lazily, so an unresolved twin would compare unequal
+        return type(value), computation_key(vars(value))
+    if isinstance(value, dict):
+        return dict, tuple((k, computation_key(v)) for k, v in sorted(value.items(), key=lambda kv: str(kv[0])))
+    if isinstance(value, (list, tuple)):
+        return type(value), tuple(computation_key(v) for v in value)
+    if value is None or isinstance(value, (str, int, float, np.generic, pd.Timedelta)):
+        return type(value), value
+    if isinstance(value, FunctionType):
+        try:
+            closure = tuple(cell.cell_contents for cell in value.__closure__ or ())
+        except ValueError:  # a closure cell that is not bound yet
+            return type(value), id(value)
+        return (type(value), value.__code__, computation_key(closure),
+                computation_key(value.__defaults__), computation_key(value.__kwdefaults__))
+    return type(value), id(value)
+
+
+class BuildFrame(pd.DataFrame):
+    """Working frame of a FeatureKit build that records which computation produced each computed column."""
+    _metadata = ["_producers"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._producers = {}
+
+    def add_output(self, name: str, values: pd.Series, transform: BaseTransform):
+        self[name] = values
+        self._producers[name] = computation_key(transform)
+
+    def is_computed(self, name: str) -> bool:
+        return name in self._producers
+
+    def is_produced_by(self, name: str, transform: BaseTransform) -> bool:
+        return self._producers[name] == computation_key(transform)
+
+
+def reusable_output(x: pd.DataFrame, transform: BaseTransform) -> Optional[pd.Series]:
+    """
+    Return the column of `x` that already holds the output of `transform`, or None.
+    Columns supplied by the caller are matched by name; columns computed during a FeatureKit
+    build must additionally originate from the same computation.
+    """
+    name = transform.output_name
+    if not isinstance(x, pd.DataFrame) or not isinstance(name, str) or name not in x.columns:
+        return None
+    if isinstance(x, BuildFrame) and x.is_computed(name) and not x.is_produced_by(name, transform):
+        return None
+    return x[name]
+
+
 class BinaryOpTransform(BaseTransform):
     """Transform that applies binary operations between two transforms"""
     def __init__(self, left: BaseTransform, right: BaseTransform, op_name: str, op_func: Callable):
@@ -1282,17 +1342,15 @@ class BinaryOpTransform(BaseTransform):
 
     def __call__(self, x, *, backend="nb"):
         # Short-circuit if final output already cached
-        out_name = self.output_name if isinstance(self.output_name, str) else self.produces[0]
-        if isinstance(x, pd.DataFrame) and out_name in x.columns:
-            return x[out_name]
+        cached = reusable_output(x, self)
+        if cached is not None:
+            return cached
         # Try to reuse cached child outputs if present
-        if isinstance(x, pd.DataFrame) and isinstance(self.left.output_name, str) and self.left.output_name in x.columns:
-            left_result = x[self.left.output_name]
-        else:
+        left_result = reusable_output(x, self.left)
+        if left_result is None:
             left_result = self.left(x, backend=backend)
-        if isinstance(x, pd.DataFrame) and isinstance(self.right.output_name, str) and self.right.output_name in x.columns:
-            right_result = x[self.right.output_name]
-        else:
+        right_result = reusable_output(x, self.right)
+        if right_result is None:
             right_result = self.right(x, backend=backend)
         result = self.op_func(left_result, right_result)
         result.name = self.output_name
@@ -1319,13 +1377,12 @@ class ConstantOpTransform(BaseTransform):
 
     def __call__(self, x, *, backend="nb"):
         # Short-circuit if final output already cached
-        out_name = self.output_name if isinstance(self.output_name, str) else self.produces[0]
-        if isinstance(x, pd.DataFrame) and out_name in x.columns:
-            return x[out_name]
+        cached = reusable_output(x, self)
+        if cached is not None:
+            return cached
         # Reuse cached child if present
-        if isinstance(x, pd.DataFrame) and isinstance(self.transform.output_name, str) and self.transform.output_name in x.columns:
-            base = x[self.transform.output_name]
-        else:
+        base = reusable_output(x, self.transform)
+        if base is None:
             base = self.transform(x, backend=backend)
         result = self.op_func(base, self.constant)
         result.name = self.output_name
@@ -1351,13 +1408,12 @@ class UnaryOpTransform(BaseTransform):
 
     def __call__(self, x, *, backend="nb"):
         # Short-circuit if final output already cached
-        out_name = self.output_name if isinstance(self.output_name, str) else self.produces[0]
-        if isinstance(x, pd.DataFrame) and out_name in x.columns:
-            return x[out_name]
+        cached = reusable_output(x, self)
+        if cached is not None:
+            return cached
         # Reuse cached child if present
-        if isinstance(x, pd.DataFrame) and isinstance(self.transform.output_name, str) and self.transform.output_name in x.columns:
-            base = x[self.transform.output_name]
-        else:
+        base = reusable_output(x, self.transform)
+        if base is None:
             base = self.transform(x, backend=backend)
         result = self.op_func(base)
         result.name = self.output_name
@@ -1392,17 +1448,15 @@ class MinMaxOpTransform(BaseTransform):
 
     def __call__(self, x, *, backend="nb"):
         # Short-circuit if final output already cached
-        out_name = self.output_name if isinstance(self.output_name, str) else self.produces[0]
-        if isinstance(x, pd.DataFrame) and out_name in x.columns:
-            return x[out_name]
+        cached = reusable_output(x, self)
+        if cached is not None:
+            return cached
         # Try to reuse cached child outputs if present
-        if isinstance(x, pd.DataFrame) and isinstance(self.left.output_name, str) and self.left.output_name in x.columns:
-            left_result = x[self.left.output_name]
-        else:
+        left_result = reusable_output(x, self.left)
+        if left_result is None:
             left_result = self.left(x, backend=backend)
-        if isinstance(x, pd.DataFrame) and isinstance(self.right.output_name, str) and self.right.output_name in x.columns:
-            right_result = x[self.right.output_name]
-        else:
+        right_result = reusable_output(x, self.right)
+        if right_result is None:
             right_result = self.right(x, backend=backend)
         result = self.op_func(left_result, right_result)
         result.name = self.output_name

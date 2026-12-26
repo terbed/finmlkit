@@ -38,7 +38,7 @@ def _comp_max_s_nt(y: NDArray, t: int, sigma_sq_t: float) -> (
         return (max_s_n_value_up, max_s_n_value_down,
                 max_s_n_critical_value_up, max_s_n_critical_value_down)
 
-    for n in range(1, t - 1):
+    for n in range(1, t):
         dyn = y[t] - y[n]
 
         # Add a safety check to avoid division by zero

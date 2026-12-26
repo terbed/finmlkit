@@ -1,9 +1,10 @@
 import pandas as pd
 import numpy as np
+import heapq
 import json
 import time
 
-from .base import BaseTransform, MinMaxOpTransform, BinaryOpTransform, ConstantOpTransform, UnaryOpTransform, SISOTransform, MISOTransform
+from .base import BaseTransform, MinMaxOpTransform, BinaryOpTransform, ConstantOpTransform, UnaryOpTransform, SISOTransform, MISOTransform, BuildFrame, computation_key, reusable_output
 from .utils import transform_to_config, transform_from_config, ComputationGraph, build_feature_graph
 from finmlkit.utils.log import get_logger
 
@@ -198,9 +199,10 @@ class Feature:
     def __call__(self, x: pd.DataFrame, *, cache: pd.DataFrame = None, backend="nb"):
         """Forward the call to the underlying transform"""
         if cache is not None:
-            if isinstance(self.transform.output_name, str) and self.transform.output_name in cache.columns:
+            cached = reusable_output(cache, self.transform)
+            if cached is not None:
                 logger.info(f"Using cached output for {self.transform.output_name}")
-                return cache[self.transform.output_name]
+                return cached
         return self.transform(x, backend=backend)
 
     @property
@@ -397,7 +399,8 @@ class Feature:
         :param adjust: Whether to adjust the EMA calculation (default is True)
         :return: A new Feature with EMA values
         """
-        return self.apply(lambda x: x.ewm(span=span, adjust=adjust).mean(), suffix=f"ema{span}")
+        suffix = f"ema{span}" if adjust else f"ema{span}_noadj"
+        return self.apply(lambda x: x.ewm(span=span, adjust=adjust).mean(), suffix=suffix)
 
     def rolling_sum(self, window):
         """
@@ -666,8 +669,11 @@ class Compose(BaseTransform):
         """
         Apply the composed transforms to the input DataFrame with caching/optimization:
         - If the final output already exists in the input DataFrame, return it immediately.
-        - For each step, if its output exists in the DataFrame, reuse it rather than recomputing.
-        - Prefer DataFrame-provided required column(s) when available; else use the prior step's output.
+        - For each step, if the output of the pipeline up to that step exists in the DataFrame, reuse it
+          rather than recomputing. It is looked up by the first transform's output name, respectively the
+          composed name of the steps so far (e.g. `close_ret1`, then `close_ret1_sma5`).
+        - The first transform reads the DataFrame; each later one consumes only the prior step's output,
+          passed as its required column even if the DataFrame has a column of that name.
         :param x: DataFrame to transform
         :param backend: Backend is already specified in the transforms
         :return: Transformed Series
@@ -676,29 +682,25 @@ class Compose(BaseTransform):
 
         # Short-circuit if final output is already present in the DataFrame
         final_name = self.output_name
-        if final_name in x.columns:
-            return x[final_name]
+        cached = reusable_output(x, self)
+        if cached is not None:
+            return cached
 
         current_series = None
         for i, tfs in enumerate(self.transforms):
-            out_name = tfs.produces[0]
-
-            # If this step's output already exists, reuse it
-            if out_name in x.columns:
-                current_series = x[out_name]
+            # If the output up to this step already exists, reuse it
+            cached = reusable_output(x, tfs if i == 0 else Compose(*self.transforms[:i + 1]))
+            if cached is not None:
+                current_series = cached
                 continue
 
             if i == 0:
                 # First transform: operate on full DataFrame x
                 current_series = tfs(x, backend=backend)
             else:
-                # Subsequent transforms: prefer required column from DataFrame if available,
-                # otherwise use the prior step's series as the required input column.
+                # Subsequent transforms: the prior step's series is the required input column
                 req_col = tfs.requires[0]
-                if req_col in x.columns:
-                    df_in = x[[req_col]]
-                else:
-                    df_in = pd.DataFrame(current_series.values, index=current_series.index, columns=[req_col])
+                df_in = pd.DataFrame(current_series.values, index=current_series.index, columns=[req_col])
                 current_series = tfs(df_in, backend=backend)
 
             # Optionally cache into x for downstream steps to reuse (without mutating original reference)
@@ -985,31 +987,36 @@ class FeatureKit:
     def topological_order(self) -> list[str]:
         # Compute topo order among feature names only (ignore input nodes)
         g = self.build_graph()
-        names = [str(f.name) for f in self.features]
-        name_set = set(names)
-        # Build subgraph edges between feature nodes
-        edges = {n: set() for n in name_set}
-        indeg = {n: 0 for n in name_set}
-        for src, dests in g.edges.items():
-            if src not in name_set:
-                continue
-            for d in dests:
-                if d in name_set:
-                    edges[src].add(d)
-                    indeg[d] += 1
-        # Kahn on feature-only subgraph
-        zero = [n for n, d in indeg.items() if d == 0]
+        names = list(dict.fromkeys(str(f.name) for f in self.features))
+        position = {n: i for i, n in enumerate(names)}
+        indeg = {n: 0 for n in names}
+        for src in names:
+            for d in g.edges[src]:
+                indeg[d] += 1
+        # Kahn on feature-only subgraph, always taking the ready feature that was defined first
+        ready = [position[n] for n in names if indeg[n] == 0]
         order = []
-        while zero:
-            n = zero.pop(0)
+        while ready:
+            n = names[heapq.heappop(ready)]
             order.append(n)
-            for d in list(edges.get(n, [])):
+            for d in g.edges[n]:
                 indeg[d] -= 1
                 if indeg[d] == 0:
-                    zero.append(d)
+                    heapq.heappush(ready, position[d])
         # Append any missing (fallback to original order)
         missing = [n for n in names if n not in order]
         return order + missing
+
+    def _check_output_columns(self):
+        writers = {}
+        for feat in self.features:
+            computation = computation_key(feat.transform)
+            for name in [feat.name] if isinstance(feat.name, str) else feat.name:
+                if writers.setdefault(name, computation) != computation:
+                    raise ValueError(
+                        f"Different features write the output column {name!r}. "
+                        f"Set a distinct `name` on one of them."
+                    )
 
     def build(self, df, *, backend="nb", timeit=False, order: str = "defined"):
         """Execute all Features and return a DataFrame with retained and computed columns.
@@ -1026,9 +1033,13 @@ class FeatureKit:
 
         Returns:
             pd.DataFrame: A DataFrame that contains retained columns and all computed feature columns.
+
+        Raises:
+            ValueError: If two different features would write the same output column.
         """
+        self._check_output_columns()
         out = df[self.retain].copy()
-        df = df.copy()
+        df = BuildFrame(df.copy()).__finalize__(df)
 
         # Determine execution order
         features_seq = self.features
@@ -1056,12 +1067,16 @@ class FeatureKit:
             if isinstance(res, pd.Series):
                 # Single output transform case
                 out[feat.name] = res
-                df[feat.transform.output_name] = res  # cache the result in the DataFrame (for compose transforms)
+                output_name = feat.transform.output_name
+                if output_name not in df.columns:
+                    df.add_output(output_name, res, feat.transform)  # available to dependent features
             elif isinstance(res, tuple):
                 # Multi output transform case
-                for item in res:
-                    out[item.name] = item
-                    df[item.name] = item  # cache the result in the DataFrame (for compose transforms)
+                names = [feat.name] if isinstance(feat.name, str) else feat.name
+                for name, item in zip(names, res, strict=True):
+                    out[name] = item
+                    if not df.is_computed(item.name):
+                        df.add_output(item.name, item, feat.transform)  # available to dependent features
             else:
                 raise TypeError(f"Transform {feat} returned unexpected type: {type(res)}")
 

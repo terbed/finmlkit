@@ -7,7 +7,8 @@ from numpy.typing import NDArray
 def ewma(y: NDArray, span: int) -> NDArray[np.float64]:
     """
     Exponentially weighted moving average (EWMA) of a one-dimensional numpy array.
-    Calculates the equivalent of `pandas.DataFrame.ewm(...).mean()` with `adjust=True`.
+    Calculates the equivalent of `pandas.DataFrame.ewm(...).mean()` with `adjust=True` and `ignore_na=False`:
+    a NaN input repeats the last value, and the output is NaN until the first valid input.
 
     By using this weighting scheme, the function provides a more accurate and unbiased estimate of the EWMA,
     especially in the early stages of the data series.
@@ -29,16 +30,21 @@ def ewma(y: NDArray, span: int) -> NDArray[np.float64]:
         raise ValueError("span size is less than or equal to 1. Please provide a span size greater than 1.")
 
     alpha = 2.0 / (span + 1.0)
-    u_t = y[0]  # Initial value for numerator
-    v_t = 1.0   # Initial value for denominator
-    ewma[0] = u_t / v_t
+    u_t = 0.0  # Initial value for numerator
+    v_t = 0.0  # Initial value for denominator
 
-    for t in range(1, n):
-        # Update the numerator and denominator
-        u_t = y[t] + (1.0 - alpha) * u_t
-        v_t = 1.0 + (1.0 - alpha) * v_t
-        # Calculate the EWMA
-        ewma[t] = u_t / v_t
+    for t in range(n):
+        # Decay the numerator and denominator
+        u_t = (1.0 - alpha) * u_t
+        v_t = (1.0 - alpha) * v_t
+        if np.isnan(y[t]):
+            # Carry the last value forward
+            ewma[t] = ewma[t - 1] if t > 0 else np.nan
+        else:
+            u_t += y[t]
+            v_t += 1.0
+            # Calculate the EWMA
+            ewma[t] = u_t / v_t
 
     return ewma
 
@@ -52,7 +58,7 @@ def sma(array: NDArray[np.float64], window: int) -> NDArray[np.float64]:
     :param window: int, window for the rolling average
     :return: np.array, SMA values
     """
-    sma = np.empty_like(array)
+    sma = np.empty(len(array), dtype=np.float64)
     sma.fill(np.nan)
 
     N = window

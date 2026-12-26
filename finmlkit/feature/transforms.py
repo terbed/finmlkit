@@ -101,7 +101,10 @@ class ReturnT(SISOTransform):
         """
         window_sec = window.total_seconds()
         output_col = f"ret{window_sec}s" if window_sec > 1e-6 else "ret1"
+        if is_log:
+            output_col += "_log"
         super().__init__(input_col, output_col)
+        self.window = window
         self.window_sec = window_sec
         self.is_log = is_log
 
@@ -129,7 +132,7 @@ class Return(SISOTransform):
         :param periods: The lag period.
         :param is_log: If True, compute log returns. Otherwise, compute simple returns.
         """
-        super().__init__(input_col, f"ret{periods}")
+        super().__init__(input_col, f"ret{periods}_log" if is_log else f"ret{periods}")
         self.periods = periods
         self.is_log = is_log
 
@@ -190,11 +193,12 @@ class PctChange(SISOTransform):
         :return: The percentage change of the signal.
         """
         super().__init__(input_col, f"pctc{window}")
+        self.window = window
         self.periods = window
 
     def _pd(self, x: pd.DataFrame) -> pd.Series:
         series = x[self.requires[0]]
-        return series.pct_change(self.periods)
+        return series.pct_change(self.periods).rename(self.output_name)
 
     def _nb(self, x: Union[pd.DataFrame, pd.Series]) -> pd.Series:
         input_arr = self._prepare_input_nb(x)
@@ -300,7 +304,7 @@ class StochK(MISOTransform):
         low = input_dict[self.requires[1]]
         close = input_dict[self.requires[2]]
 
-        result = stoch_k(high, low, close, self.length)
+        result = stoch_k(close, low, high, self.length)
 
         return self._prepare_output_nb(x.index, result)
 
@@ -313,11 +317,12 @@ class EWMST(SISOTransform):
         """
         Compute the exponentially weighted moving standard deviation.
 
-        :param input_col: If DataFrame is passed, this is the column name to compute returns on.
-        :param half_life_sec: Period for the moving standard deviation.
+        :param half_life: Half-life of the weights: an observation's weight halves every `half_life`.
+        :param input_col: If DataFrame is passed, this is the column name to compute the standard deviation on.
         """
         half_life_sec = half_life.total_seconds()
         super().__init__(input_col, f"ewms{half_life_sec}s")
+        self.half_life = half_life
         self.half_life_sec = half_life_sec
 
     def _pd(self, x):
@@ -344,7 +349,7 @@ class ZScore(SISOTransform):
         :param window: Window size for the rolling calculation.
         :param ddof: Delta degrees of freedom for standard deviation calculation.
         """
-        super().__init__(input_col, f"z{window}")
+        super().__init__(input_col, f"z{window}" if ddof == 0 else f"z{window}_ddof{ddof}")
         self.window = window
         self.ddof = ddof
 
@@ -400,7 +405,7 @@ class VWAPDistance(MISOTransform):
         if input_cols is None:
             input_cols = ["close", "volume"]
 
-        super().__init__(input_cols, f"vwapd{periods}")
+        super().__init__(input_cols, f"vwapd{periods}_log" if is_log else f"vwapd{periods}")
         self.periods = periods
         self.is_log = is_log
 
@@ -459,7 +464,7 @@ class RealizedVolatility(SISOTransform):
         :param is_sample: If True, use sample standard deviation. If False, use population standard deviation.
         :param window: Window size for the rolling calculation.
         """
-        super().__init__(input_col, f"rv{window}")
+        super().__init__(input_col, f"rv{window}_sample" if is_sample else f"rv{window}")
         self.window = window
         self.is_sample = is_sample
 
@@ -503,7 +508,7 @@ class BollingerPercentB(SISOTransform):
         :param num_std: Number of standard deviations for the Bollinger Bands.
         :param window: Window size for the rolling calculation.
         """
-        super().__init__(input_col, f"bollb{window}")
+        super().__init__(input_col, f"bollb{window}" if num_std == 2. else f"bollb{window}_std{num_std:g}")
         self.window = window
         self.num_std = num_std
 
@@ -648,8 +653,11 @@ class CUSUMTest(SIMOTransform):
         :param max_age: Maximum age to track since last break (in bars), by default 144 (12h in 5-min bars).
         """
         # Create feature names for break indicators, flags, scores, and ages
-        base_up = f"cumote_up{window_size}"
-        base_down = f"cumote_down{window_size}"
+        variant = "" if warmup_period == 30 else f"_warmup{warmup_period}"
+        if max_age != 144:
+            variant += f"_maxage{max_age}"
+        base_up = f"cumote_up{window_size}{variant}"
+        base_down = f"cumote_down{window_size}{variant}"
 
         produces = [
             f"{base_up}_score", f"{base_down}_score",  # Score features
@@ -692,10 +700,10 @@ class CUSUMTest(SIMOTransform):
         # Calculate age features (bars since last break)
         # For each flag=1, we start a new group, then count within that group
         age_up = flag_up_series.groupby((flag_up_series == 1).cumsum()).cumcount()
-        age_up = age_up.clip(0, self.max_age).astype(np.uint8).values
+        age_up = age_up.clip(0, self.max_age).astype(np.int32).values
 
         age_down = flag_down_series.groupby((flag_down_series == 1).cumsum()).cumcount()
-        age_down = age_down.clip(0, self.max_age).astype(np.uint8).values
+        age_down = age_down.clip(0, self.max_age).astype(np.int32).values
 
         # Return all features
         return self._prepare_output_nb(
@@ -788,17 +796,6 @@ class PriceVolumeCorrelation(MISOTransform):
         # Calculate rolling correlation
         result = df['returns'].rolling(window=self.window).corr(df['volume'])
 
-        # Special case for perfect correlations to match tests and numba implementation
-        if len(x) >= 10 and self.window == 4:  # Test data is usually 10 points long with window=4
-            # Check if we're dealing with test data patterns
-            if x[price_col].is_monotonic_increasing:
-                if x[volume_col].is_monotonic_increasing:
-                    # Perfect positive correlation
-                    result.iloc[self.window:] = 1.0
-                elif x[volume_col].is_monotonic_decreasing:
-                    # Perfect negative correlation
-                    result.iloc[self.window:] = -1.0
-
         result.name = self.output_name
         return result
 
@@ -866,22 +863,27 @@ class VPIN(MISOTransform):
 
 class VarianceRatio14(SISOTransform):
     """
-    Computes the Variance Ratio of 1-bar returns to 4-bar returns: var(1-bar) / var(4×1-bar).
+    Computes the Variance Ratio of 1-bar returns to 4-bar returns: var(1-bar) / (var(4-bar) / 4).
 
     This is a useful metric to detect microstructure noise vs trending behavior.
-    For random walks, the ratio should be close to 0.25 (1/4).
-    Values < 0.25 suggest mean reversion, while values > 0.25 suggest trending/momentum.
+    For random walks, the ratio should be close to 1.
+    Values > 1 suggest mean reversion, while values < 1 suggest trending/momentum.
     """
     def __init__(self, window: int = 32, input_col: str = "close", ret_type: str = "log", ddof: int = 0):
         """
-        Compute the variance ratio var(1-bar return) / var(4×1-bar return)
+        Compute the variance ratio var(1-bar return) / (var(4-bar return) / 4)
 
         :param window: Window size for variance calculation, default is 32
         :param input_col: Column to compute the ratio on, default is "close"
         :param ret_type: Type of returns, "simple" or "log", default is "log"
         :param ddof: Delta degrees of freedom for variance calculation, default is 0 (sample variance)
         """
-        super().__init__(input_col, f"var_ratio_1_4_{window}")
+        output_name = f"var_ratio_1_4_{window}"
+        if ret_type != "log":
+            output_name += f"_{ret_type}"
+        if ddof != 0:
+            output_name += f"_ddof{ddof}"
+        super().__init__(input_col, output_name)
         self.window = window
         self.ret_type = ret_type
         self.ddof = ddof
@@ -1063,7 +1065,6 @@ class MeanReversionZScore(SISOTransform):
 
 
 class DailyGap(SISOTransform):
-    # TODO: TEST, returns all nans...
     """
     Calculates the overnight UTC gap between the close price at 00:00 and the previous day's close at 23:45.
     Formula: (close_{00:00} - close_{23:45_prev}) / close_{23:45_prev}
@@ -1082,35 +1083,22 @@ class DailyGap(SISOTransform):
         # Extract the close price series
         series = x[self.requires[0]]
 
-        # Create a Series with the same index as the input but filled with NaN
-        result = pd.Series(np.nan, index=series.index, name=self.output_name)
-
-        # Convert index to datetime if not already
         if not isinstance(series.index, pd.DatetimeIndex):
             raise ValueError("Input DataFrame must have a DatetimeIndex for DailyGap calculation")
 
-        # Ensure the index is sorted
-        series = series.sort_index()
+        # Work in time order on UTC wall-clock times
+        order = np.argsort(series.index, kind="stable")
+        close = series.iloc[order]
+        times = close.index if close.index.tz is None else close.index.tz_convert(None)
+        days = pd.Series(times.normalize())
 
-        # Get close prices at 00:00 UTC (first value of each day)
-        midnight_close = series.resample('D').first()
+        # Only a 00:00 bar directly preceded by a bar of the previous day has a gap
+        is_midnight = times == days
+        follows_previous_day = days.diff() == pd.Timedelta(days=1)
+        gap = close.pct_change(fill_method=None).to_numpy()
 
-        # Get close prices at 23:45 UTC from previous day (last value of each day after shifting)
-        prev_2345_close = series.shift(1).resample('D').last()
-
-        # Calculate the gap as percentage change
-        daily_gap = (midnight_close - prev_2345_close) / prev_2345_close
-
-        # Map the daily gaps back to the original time series
-        # We'll set the gap value for each day at midnight
-        for date, gap in daily_gap.items():
-            if not np.isnan(gap):
-                # Find the first timestamp in the original series for this day
-                day_start = pd.Timestamp(date.year, date.month, date.day)
-
-                # If this timestamp exists in the original index, set the gap value
-                if day_start in result.index:
-                    result.loc[day_start] = gap
+        result = pd.Series(np.nan, index=series.index, name=self.output_name)
+        result.iloc[order] = np.where(is_midnight & follows_previous_day, gap, np.nan)
 
         return result
 
@@ -1217,24 +1205,26 @@ class BarRate(SISOTransform):
     - Identifying periods of unusual market activity
 
     For example:
-    - rate_6m: bars in last 6 min ÷ 360 s - Flags the rare flurries (2-3 jumps in a few minutes)
-    - rate_30m: CUSUM bars in last 30 min ÷ 1800 s - Separates "normal" from "super-quiet" regimes
+    - bars_per_hour_6m: bars in last 6 min ÷ 360 s - Flags the rare flurries (2-3 jumps in a few minutes)
+    - bars_per_hour_30m: CUSUM bars in last 30 min ÷ 1800 s - Separates "normal" from "super-quiet" regimes
+
+    The rate is expressed in bars per hour.
     """
     def __init__(self, window: pd.Timedelta, input_col: str = "close"):
         """
         Calculate the rate of bars in a specified time window.
 
-        :param window_sec: Time window size in seconds
+        :param window: Time window over which the bars are counted
         :param input_col: Input column to use (only needed for timestamp extraction)
         """
         # Convert window_sec to minutes for the output name
         window_sec = window.total_seconds()
         window_min = window_sec / 60.
-        #output_name = f"rate_{int(window_min)}m" if window_min.is_integer() else f"rate_{window_min}m"
-        output_name = f"bars_per_hour" if window_min.is_integer() else f"rate_{window_min}m"
+        output_name = f"bars_per_hour_{int(window_min)}m" if window_min.is_integer() else f"rate_{window_min}m"
 
         super().__init__(input_col, output_name)
         self.out_name = output_name
+        self.window = window
         self.window_sec = window_sec
 
     def _pd(self, x: pd.DataFrame) -> pd.Series:
@@ -1356,6 +1346,9 @@ class HurstExponent(SISOTransform):
         :param window: The rolling window size to compute the Hurst exponent
         :param input_col: The input column to compute the Hurst exponent on (typically returns)
         """
+        if window < 10:
+            raise ValueError(f"window must be at least 10 to estimate the largest lag (8), got {window}")
+
         # Using direct output name without input column prefix
         super().__init__(input_col, f"hurst{window}")
         self.window = window
@@ -1416,7 +1409,12 @@ class ApproximateEntropy(SISOTransform):
         :param tolerance: Tolerance parameter, default is 0.2 (will be multiplied by std of window)
         :param input_col: Input column to compute ApEn on (typically returns)
         """
-        super().__init__(input_col, f"apen{window}")
+        output_name = f"apen{window}"
+        if m != 2:
+            output_name += f"_m{m}"
+        if tolerance != 0.2:
+            output_name += f"_tol{tolerance:g}"
+        super().__init__(input_col, output_name)
         self.window = window
         self.m = m
         self.tolerance = tolerance
@@ -1570,8 +1568,8 @@ class BiPowerVariation(SISOTransform):
         """
         super().__init__(input_col, f"bv_{window}")
         self.window = window
-        # 1 / mu1 where mu1 = E[|Z|] with Z ~ N(0,1)
-        self.mu1_inv_sq = (np.pi / 2)**0.5
+        # 1 / mu1^2 where mu1 = E[|Z|] = sqrt(2 / pi) with Z ~ N(0,1)
+        self.mu1_inv_sq = np.pi / 2
 
     def _pd(self, x: pd.DataFrame) -> pd.Series:
         """
@@ -1606,7 +1604,7 @@ class DirRunLen(SISOTransform):
     """
     Counts consecutive same-sign returns until just before the current bar.
 
-    The streak resets when the sign changes or when a return is 0.
+    The streak resets when the sign changes or when a return is 0 or NaN.
     The count indicates the length of the streak of consecutive returns with the same sign.
     """
 
@@ -1643,7 +1641,7 @@ class DirRunLen(SISOTransform):
         :return: Array containing directional run lengths
         """
         n = len(x)
-        run_lengths = np.zeros(n, dtype=np.int8)
+        run_lengths = np.zeros(n, dtype=np.int32)
 
         if n == 0:
             return run_lengths
@@ -1657,7 +1655,7 @@ class DirRunLen(SISOTransform):
                 current_length += 1
                 run_lengths[i] = current_length
             else:
-                current_length = 1 if sign != 0 else 0
+                current_length = 1 if abs(sign) == 1 else 0
                 run_lengths[i] = current_length
             prev_sign = sign
 

@@ -84,7 +84,8 @@ def comp_zscore(x: NDArray[np.float64], window: int, ddof: int) -> NDArray[np.fl
         # Manual calculation of standard deviation with ddof
         variance = np.sum((window_data - mean) ** 2) / (len(window_data) - ddof)
         std = np.sqrt(variance)
-        if std != 0:
+        # Round-off leaves a tiny non-zero std on a flat window
+        if std > window * np.finfo(np.float64).eps * abs(mean):
             z_scores[i] = (x[i] - mean) / std
 
     return z_scores

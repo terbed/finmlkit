@@ -29,32 +29,33 @@ def test_rolling_price_volume_correlation_basic():
         assert -1.0 <= result[i] <= 1.0  # Correlation values should be in [-1, 1]
 
 
-def test_rolling_price_volume_correlation_perfect():
-    """Test with perfectly correlated data"""
-    # Create perfectly correlated data (price up, volume up)
-    price = np.array([10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0])
-    volume = np.array([100.0, 110.0, 120.0, 130.0, 140.0, 150.0, 160.0, 170.0, 180.0, 190.0])
+@pytest.mark.parametrize("sign", [1.0, -1.0])
+def test_rolling_price_volume_correlation_perfect(sign):
+    """Returns that are linear in volume are perfectly correlated with it"""
+    volume = np.array([100.0, 130.0, 110.0, 170.0, 140.0, 190.0, 120.0, 160.0, 180.0, 150.0, 105.0, 175.0])
+    price = 10.0 * np.cumprod(1.0 + sign * 1e-4 * volume)
+    df = pd.DataFrame({'close': price, 'volume': volume})
+    expected = df['close'].pct_change().rolling(4).corr(df['volume'])
 
-    # Window size of 4
     result = rolling_price_volume_correlation(price, volume, 4)
 
-    # Check values for perfect positive correlation (ignoring first window-1 NaNs)
-    for i in range(4, len(result)):
-        assert abs(result[i] - 1.0) < 0.001  # Should be very close to 1.0
+    np.testing.assert_allclose(result[4:], sign, atol=1e-9)
+    np.testing.assert_allclose(result, expected, atol=1e-9)
+    np.testing.assert_allclose(PriceVolumeCorrelation(window=4)._pd(df), expected, atol=1e-9)
 
 
-def test_rolling_price_volume_correlation_inverse():
-    """Test with perfectly anti-correlated data"""
-    # Create perfectly anti-correlated data (price up, volume down)
-    price = np.array([10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0])
-    volume = np.array([190.0, 180.0, 170.0, 160.0, 150.0, 140.0, 130.0, 120.0, 110.0, 100.0])
+@pytest.mark.parametrize("window", [3, 4])
+@pytest.mark.parametrize("volume_step", [1.0, -1.0])
+def test_rolling_price_volume_correlation_monotonic_inputs(window, volume_step):
+    """Monotonic price and volume do not imply a perfect correlation of returns and volume"""
+    price = np.array([100.0, 101.0, 103.0, 104.0, 108.0, 109.0, 110.0, 115.0, 116.0, 117.0, 118.0, 119.0])
+    volume = 300.0 + volume_step * np.array(
+        [1.0, 2.0, 3.0, 50.0, 51.0, 52.0, 53.0, 54.0, 200.0, 201.0, 202.0, 203.0])
+    df = pd.DataFrame({'close': price, 'volume': volume})
+    expected = df['close'].pct_change().rolling(window).corr(df['volume'])
 
-    # Window size of 4
-    result = rolling_price_volume_correlation(price, volume, 4)
-
-    # Check values for perfect negative correlation (ignoring first window-1 NaNs)
-    for i in range(4, len(result)):
-        assert abs(result[i] + 1.0) < 0.001  # Should be very close to -1.0
+    np.testing.assert_allclose(rolling_price_volume_correlation(price, volume, window), expected, atol=1e-9)
+    np.testing.assert_allclose(PriceVolumeCorrelation(window=window)._pd(df), expected, atol=1e-9)
 
 
 def test_rolling_price_volume_correlation_nan_handling():

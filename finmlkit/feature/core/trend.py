@@ -6,18 +6,9 @@ from numba import njit
 
 
 @njit
-def adx_core(high, low, close, length):
+def _adx_segment(high, low, close, length):
     """
-    Calculate the Average Directional Index (ADX) with specified length.
-
-    The ADX is a technical analysis indicator used to determine the strength of a trend.
-    Higher values indicate a stronger trend (regardless of direction).
-
-    :param high: Array of high prices
-    :param low: Array of low prices
-    :param close: Array of close prices
-    :param length: Period for ADX calculation
-    :return: ADX indicator values
+    ADX of a gap-free (no NaN) stretch of bars. The first 2*length-1 values are 0.
     """
     size = len(high)
 
@@ -92,5 +83,36 @@ def adx_core(high, low, close, length):
     # Apply Wilder's smoothing for subsequent ADX values
     for i in range(2*length, size):
         adx[i] = ((adx[i-1] * (length-1)) + dx[i]) / length
+
+    return adx
+
+
+@njit
+def adx_core(high, low, close, length):
+    """
+    Calculate the Average Directional Index (ADX) with specified length.
+
+    The ADX is a technical analysis indicator used to determine the strength of a trend.
+    Higher values indicate a stronger trend (regardless of direction).
+
+    A bar with a NaN input restarts the calculation: the output is NaN from that bar until
+    2*length further valid bars are available.
+
+    :param high: Array of high prices
+    :param low: Array of low prices
+    :param close: Array of close prices
+    :param length: Period for ADX calculation
+    :return: ADX indicator values
+    """
+    size = len(high)
+    adx = np.full(size, np.nan)
+
+    start = 0
+    for i in range(size + 1):
+        if i == size or np.isnan(high[i]) or np.isnan(low[i]) or np.isnan(close[i]):
+            adx[start:i] = _adx_segment(high[start:i], low[start:i], close[start:i], length)
+            if start > 0:
+                adx[start:min(start + 2*length - 1, i)] = np.nan
+            start = i + 1
 
     return adx

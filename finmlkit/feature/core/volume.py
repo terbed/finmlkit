@@ -562,9 +562,9 @@ def volume_profile_developing(ts: np.ndarray, highs: np.ndarray, lows: np.ndarra
             poc_price, hva_price, lva_price = comp_poc_hva_lva(price_levels_window, developing_total_volumes,
                                                                va_pct)
 
-        poc_prices[t] = poc_price
-        hva_prices[t] = hva_price
-        lva_prices[t] = lva_price
+        poc_prices[t - start_idx] = poc_price
+        hva_prices[t - start_idx] = hva_price
+        lva_prices[t - start_idx] = lva_price
 
     return ts[start_idx:end_idx], poc_prices, hva_prices, lva_prices
 
@@ -596,10 +596,16 @@ def comp_flow_acceleration(
     # prefix cumsum array
     S = np.empty(n+1, np.float64)
     S[0] = 0.0
+    nan_count = np.empty(n+1, np.int64)
+    nan_count[0] = 0
     for i in range(n):
-        S[i+1] = S[i] + volumes[i]
+        is_nan = np.isnan(volumes[i])
+        S[i+1] = S[i] + (0.0 if is_nan else volumes[i])
+        nan_count[i+1] = nan_count[i] + is_nan
 
     for i in prange(window - 1, n):
+        if nan_count[i+1] > nan_count[i+1 - window]:
+            continue
         recent_sum = S[i+1] - S[i+1 - recent_periods]
         past_sum   = S[i+1 - recent_periods] - S[i+1 - window]
         out[i] = np.log((recent_sum + eps) / (past_sum + eps))

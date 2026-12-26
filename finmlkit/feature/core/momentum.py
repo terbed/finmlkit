@@ -13,7 +13,7 @@ def roc(price: NDArray, period: int) -> NDArray:
     :return: np.array, ROC values.
     """
     n = len(price)
-    roc = np.empty_like(price)
+    roc = np.empty(n, dtype=np.float64)
     roc[:period] = np.nan  # First 'period' values are NaN
 
     for i in range(period, n):
@@ -28,19 +28,25 @@ def rsi_wilder(close: NDArray[np.float64], window: int) -> NDArray[np.float64]:
     Calculate the Relative Strength Index (RSI) using Wilder's smoothing method.
     :param close: A one-dimensional numpy array of closing prices.
     :param window: The number of periods to use for the RSI calculation, default is 14.
-    :return: A one-dimensional numpy array of RSI values, same length as `close`.
+    :return: A one-dimensional numpy array of RSI values, same length as `close`. 100 when there is no average loss.
+        Leading NaNs are skipped: the calculation starts at the first valid close.
     """
     n = close.size
     out = np.empty(n, np.float64)
-    out[:window] = np.nan
 
-    if n <= window:
+    start = 0
+    while start < n and np.isnan(close[start]):
+        start += 1
+    window_end = start + window
+    out[:min(window_end, n)] = np.nan
+
+    if n <= window_end:
         return out                      # not enough data
 
-    # ----- first window (indices 1 … window) -----
+    # ----- first window (indices start+1 … start+window) -----
     sum_gain = 0.0
     sum_loss = 0.0
-    for i in range(1, window + 1):
+    for i in range(start + 1, window_end + 1):
         diff = close[i] - close[i - 1]
         if diff > 0.0:
             sum_gain += diff
@@ -49,10 +55,10 @@ def rsi_wilder(close: NDArray[np.float64], window: int) -> NDArray[np.float64]:
 
     avg_gain = sum_gain / window
     avg_loss = sum_loss / window
-    out[window] = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss) if avg_loss > 0 else np.nan
+    out[window_end] = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss) if avg_loss != 0 else 100.0
 
     # ----- Wilder smoothing -----
-    for i in range(window + 1, n):
+    for i in range(window_end + 1, n):
         diff = close[i] - close[i - 1]
         gain = diff if diff > 0.0 else 0.0
         loss = -diff if diff < 0.0 else 0.0
@@ -60,7 +66,7 @@ def rsi_wilder(close: NDArray[np.float64], window: int) -> NDArray[np.float64]:
         avg_gain = ((window - 1) * avg_gain + gain) / window
         avg_loss = ((window - 1) * avg_loss + loss) / window
 
-        out[i] = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss) if avg_loss > 0 else np.nan
+        out[i] = 100.0 - 100.0 / (1.0 + avg_gain / avg_loss) if avg_loss != 0 else 100.0
 
     return out
 

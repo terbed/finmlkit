@@ -19,8 +19,12 @@ def vwap_distance(close: NDArray[np.float64],
     :param volume: corresponding volume series
     :param n_periods: number of periods to calculate VWAP
     :param is_log: if True, calculate log distance
-    :return: array of distances from VWAP
+    :return: array of distances from VWAP. A window without any volume repeats the previous value,
+        a window containing a NaN input gives NaN.
     """
+    close = np.asarray(close, dtype=np.float64)
+    volume = np.asarray(volume, dtype=np.float64)
+
     n = close.size
     out = np.empty(n, np.float64)
     out[:n_periods] = np.nan        # fill first window
@@ -30,30 +34,41 @@ def vwap_distance(close: NDArray[np.float64],
 
     wsum = 0.0     # Σ P·V
     vsum = 0.0     # Σ V
+    n_traded = 0   # bars with non-zero volume in the window
+    n_nan = 0      # bars with NaN input in the window
 
-    # initial window
-    for k in range(n_periods):
-        wsum += close[k] * volume[k]
-        vsum += volume[k]
+    for i in range(n):
+        if np.isnan(close[i]) or np.isnan(volume[i]):
+            n_nan += 1
+        elif volume[i] != 0:
+            wsum += close[i] * volume[i]
+            vsum += volume[i]
+            n_traded += 1
 
-    if vsum > 0:
-        if is_log:
-            out[n_periods-1] = np.log(close[n_periods-1] / (wsum / vsum))
-        else:
-            out[n_periods-1] = close[n_periods-1] / (wsum / vsum) - 1.0
+        if i >= n_periods:
+            left = i - n_periods
+            if np.isnan(close[left]) or np.isnan(volume[left]):
+                n_nan -= 1
+            elif volume[left] != 0:
+                wsum -= close[left] * volume[left]
+                vsum -= volume[left]
+                n_traded -= 1
 
-    # rolling update
-    for i in range(n_periods, n):
-        left_pv = close[i - n_periods] * volume[i - n_periods]
-        wsum += close[i] * volume[i] - left_pv
-        vsum += volume[i] - volume[i - n_periods]
+        if n_traded == 0:   # drop the round-off residue of the running sums
+            wsum = 0.0
+            vsum = 0.0
 
-        if vsum > 0:
+        if i < n_periods - 1:
+            continue
+
+        if n_nan > 0:
+            out[i] = np.nan
+        elif vsum > 0:
             if is_log:
-                out[i] = np.log(close[i] / (wsum/vsum))
+                out[i] = np.log(close[i] / (wsum / vsum))
             else:
                 out[i] = close[i] / (wsum / vsum) - 1.0
-        else:               # empty 4-h window (extremely rare)
+        elif i >= n_periods:               # empty 4-h window (extremely rare)
             out[i] = out[i-1]
 
     return out

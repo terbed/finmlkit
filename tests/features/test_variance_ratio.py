@@ -45,7 +45,7 @@ def test_rolling_variance_nb():
 
 def test_variance_ratio_1_4_core():
     """Test the variance ratio calculation with known inputs"""
-    # Create a random walk price series for which variance ratio should be ~0.25
+    # Create a random walk price series for which variance ratio should be ~1
     np.random.seed(42)
     n = 100
     returns = np.random.normal(0, 0.01, n)
@@ -60,7 +60,7 @@ def test_variance_ratio_1_4_core():
     # (At least window + 4 for the 4-bar return calculation)
     assert np.isnan(result[:4]).any()  # At least some early values should be NaN
 
-    # For a random walk, variance ratio should be around 0.25
+    # For a random walk, variance ratio should be around 1
     # (with some statistical variation)
     valid_ratios = result[~np.isnan(result)]
     assert len(valid_ratios) > 0
@@ -91,35 +91,23 @@ def test_variance_ratio_1_4_core():
     # Zero prices should be handled appropriately
     assert np.isnan(result_with_zeros[40:45]).any() or not np.array_equal(result_with_zeros[40:45], result[40:45])
 
-    # Create a more obvious trending sequence that should give a clearer signal
-    # Stronger trend with moderate noise
-    linear_trend = np.linspace(0, 1, n+1) * 10.0
-    noise = np.random.normal(0, 0.5, n+1)
-    trend_price = 100.0 + linear_trend + noise
 
-    result_trend = variance_ratio_1_4_core(trend_price, window=window, ddof=0, ret_type="simple")
-    valid_trend = result_trend[~np.isnan(result_trend)]
-    assert len(valid_trend) > 0, "Should have valid trend results"
+def _ar1_price(phi):
+    shocks = np.random.default_rng(0).normal(0, 0.001, 5000)
+    returns = np.zeros_like(shocks)
+    for i in range(1, len(shocks)):
+        returns[i] = phi * returns[i - 1] + shocks[i]
+    return 100.0 * np.exp(np.cumsum(returns))
 
-    # Mean-reverting example with very strong reversion to clearly distinguish behavior
-    mean_rev_price = np.zeros(n + 1)
-    mean_rev_price[0] = 100.0
-    mean_reversion_strength = 0.7  # Very strong reversion
 
-    for i in range(1, n + 1):
-        shock = np.random.normal(0, 0.5, 1)[0]  # Smaller shock for clearer mean reversion
-        # Price moves back toward 100 with strong reversion
-        mean_rev_price[i] = mean_rev_price[i-1] + (100 - mean_rev_price[i-1]) * mean_reversion_strength + shock
-
-    result_mean_rev = variance_ratio_1_4_core(mean_rev_price, window=window, ddof=0, ret_type="simple")
-    valid_mean_rev = result_mean_rev[~np.isnan(result_mean_rev)]
-    assert len(valid_mean_rev) > 0, "Should have valid mean reversion results"
-
-    # The key property to test: mean reversion should have lower variance ratio than trend
-    # This validates that our indicator correctly differentiates between these price behaviors
-    trend_mean = np.median(valid_trend)  # Using median as it's more robust to outliers
-    mean_rev_mean = np.median(valid_mean_rev)
-    assert mean_rev_mean < trend_mean, "Mean reversion variance ratio should be lower than trending variance ratio"
+def test_variance_ratio_separates_ar1_regimes():
+    """Trending returns give a ratio below 1, a random walk about 1, mean-reverting returns above 1"""
+    trend, random_walk, mean_reversion = (
+        np.nanmedian(variance_ratio_1_4_core(_ar1_price(phi), 256, 0, "log")) for phi in (0.4, 0.0, -0.4)
+    )
+    assert trend < 0.75
+    assert random_walk == pytest.approx(1.0, abs=0.15)
+    assert mean_reversion > 1.5
 
 
 def test_variance_ratio_14_transform():
@@ -161,8 +149,7 @@ def test_variance_ratio_14_transform():
     # Most values should be NaN due to the window
     assert np.all(np.isnan(result.iloc[:window-1].values))
 
-    # For a random walk with our implementation, values are typically higher than the
-    # theoretical 0.25 due to finite sample effects and the specific calculation method
+    # For a random walk, values are around 1; short windows of overlapping 4-bar returns bias them upwards
     valid_values = result.dropna().values
     assert len(valid_values) > 0
 
