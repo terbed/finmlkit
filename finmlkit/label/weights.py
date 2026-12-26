@@ -9,7 +9,7 @@ def average_uniqueness(
         timestamps: NDArray[np.int64],
         event_idxs: NDArray[np.int64],
         touch_idxs: NDArray[np.int64]
-) -> tuple[NDArray[np.float64], NDArray[np.int16]]:
+) -> tuple[NDArray[np.float64], NDArray[np.int32]]:
     """
     Calculate the uniqueness weights for the overlapping label.
     Based on Advances in Financial Machine Learning, Chapter 4. page 61.
@@ -28,7 +28,7 @@ def average_uniqueness(
     n = len(timestamps)
     n_events = len(event_idxs)
 
-    concurrency = np.zeros(n, dtype=np.int16)
+    concurrency = np.zeros(n, dtype=np.int32)
     weights = np.zeros(n_events, dtype=np.float64)
 
     # 1.) Calculate the concurrency for each timestamp
@@ -53,7 +53,7 @@ def average_uniqueness(
 def return_attribution(event_idxs: NDArray[np.int64],
                        touch_idxs: NDArray[np.int64],
                        close: NDArray[np.float64],
-                       concurrency: NDArray[np.int16],
+                       concurrency: NDArray[np.int32],
                        normalize: bool
                        ) -> NDArray[np.float64]:
     """

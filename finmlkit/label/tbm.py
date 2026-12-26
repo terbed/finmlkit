@@ -37,7 +37,7 @@ def triple_barrier(
     :returns: A tuple of 4 elements containing:
 
         - The label (-1, 1) for side prediction (barriers should be symmetric); If side is provided, the meta-labels are (0, 1)
-        - The first barrier touch index,
+        - The first barrier touch index. Equals the event index if there is no trade within the vertical barrier window; the return is np.nan in that case,
         - The return,
         - Maximum return-barrier ratio during the search describing how close the path came to a horizontal barrier.
           This can be used to weight samples. If a barrier is hit, the ratio is 1.0, otherwise it is less than 1.0 – or np.nan if barriers are disabled)
@@ -84,8 +84,8 @@ def triple_barrier(
         # -> This should be done in a preprocessing step before calling this function.
 
         # Upper and lower barriers in log-return space
-        upper_barrier = tgt * top_mult
-        lower_barrier = -tgt * bottom_mult
+        upper_barrier = tgt * top_mult if np.isfinite(top_mult) else np.inf
+        lower_barrier = -tgt * bottom_mult if np.isfinite(bottom_mult) else -np.inf
         # Pre-compute barrier conditions outside the loop
         upper_valid = np.isfinite(upper_barrier) and upper_barrier != 0.0
         lower_valid = np.isfinite(lower_barrier) and lower_barrier != 0.0
@@ -97,6 +97,7 @@ def triple_barrier(
         if t1_idx <= t0_idx:
             print("Warning: Vertical barrier index is less than or equal to event index. Skipping this event.")
             print(t0, t1)
+            touch_idxs[i_event] = t0_idx
             continue
 
         # ---------- Evaluate the path -----------

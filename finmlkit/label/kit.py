@@ -69,8 +69,9 @@ class TBMLabel:
         \end{cases}
 
     .. note::
-        To disable a horizontal barrier, set its multiplier to :math:`+\infty` or :math:`-\infty`. For the vertical barrier,
-        use a very large timedelta (e.g., 1000 years) to effectively disable it.
+        To disable a horizontal barrier, set its multiplier to :math:`+\infty` or :math:`-\infty`. The vertical barrier
+        cannot be disabled: events whose vertical window ends after the last trade are dropped, so use a timedelta
+        shorter than the trade history.
 
     .. note::
         This implementation supports computation of sample weights via the related :class:`SampleWeights` class.
@@ -88,7 +89,7 @@ class TBMLabel:
         target_ret_col (str): The name of the target return column in the ``features`` dataframe. Typically a volatility estimator output. This is used to scale the horizontal barriers. Should be in log-return space.
         min_ret (float): Minimum required return threshold. Events where the absolute target return (scaled by max horizontal multiplier) is below this threshold will be dropped.
         horizontal_barriers (tuple[float, float]): Bottom and top (stop-loss/take-profit) horizontal barrier multipliers. The target return is multiplied by these to determine barrier widths. Use -inf/+inf to disable.
-        vertical_barrier (pd.Timedelta): The temporal barrier duration. Set to a large value (e.g., pd.Timedelta(days=365*1000)) to disable.
+        vertical_barrier (pd.Timedelta): The temporal barrier duration. Cannot be disabled; events whose vertical window ends after the last trade are dropped.
         min_close_time (pd.Timedelta, optional): Prevents premature event closure before this minimum time. Default: pd.Timedelta(seconds=1).
         is_meta (bool, optional): Enable meta-labeling mode. If True, ``features`` must contain a 'side' column with primary model predictions (-1, 0, 1). Default: False.
 
@@ -119,7 +120,7 @@ class TBMLabel:
         :param horizontal_barriers: Bottom and Top (SL/TP) horizontal barrier multipliers.
             The return target will be multiplied by these multipliers. Determines the width of the horizontal barriers.
             If you want to disable the barriers, set it to -np.inf or +np.inf, respectively.
-        :param vertical_barrier: The temporal barrier as timedelta. Set it to a large value to disable the vertical barrier (eg. 1000 years)
+        :param vertical_barrier: The temporal barrier as timedelta. It cannot be disabled; events whose vertical window ends after the last trade are dropped.
         :param min_close_time: This prevents closing the event prematurely before the minimum close time is reached. Default is 1 second.
         :param is_meta: Side or meta labeling.
             If `True` `features` must contain `side` column containing the predictions of the primary model.
@@ -272,7 +273,8 @@ class TBMLabel:
     def compute_labels(self, trades: TradesData) -> tuple[pd.DataFrame, pd.DataFrame]:
         """
         Compute the labels for the events using the triple barrier method.
-        
+        Events without any trade inside their vertical barrier window are dropped.
+
         :param trades: The raw trades data the events will be evaluated
         :return: A tuple containing:
             - The features DataFrame with the event indices and other features.
@@ -285,7 +287,12 @@ class TBMLabel:
         if "event_idx" in self._features.columns:
             event_idx = self._features.event_idx.values
         else:
-            event_idx = np.searchsorted(trades.data.timestamp.values, self._features.index.values.astype(np.int64))
+            trade_ts = trades.data.timestamp.values
+            event_ts = self._features.index.as_unit('ns').asi8
+            first_idx = np.searchsorted(trade_ts, event_ts, side='left')
+            end_idx = np.searchsorted(trade_ts, event_ts, side='right')
+            # A bar can close on any trade of a same-timestamp block, so an earlier trade would leak the triggering move
+            event_idx = np.where(end_idx > first_idx, end_idx - 1, first_idx)
 
         # Call the triple_barrier function
         labels, touch_idx, rets, max_rb_ratios = triple_barrier(
@@ -309,6 +316,13 @@ class TBMLabel:
             'returns': rets,
             'vertical_touch_weights': max_rb_ratios
         }, index=self.features.index)
+
+        evaluated = touch_idx != event_idx
+        n_dropped = len(evaluated) - np.count_nonzero(evaluated)
+        if n_dropped > 0:
+            logger.warning(f"Dropped {n_dropped} events without any trade inside the vertical barrier window.")
+            self._features = self._features[evaluated]
+            self._out = self._out[evaluated]
 
         return self.features, self.full_output
 
@@ -391,6 +405,7 @@ class SampleWeights:
         :param avg_uniqueness: Average uniqueness weights for the events.
         :param return_attribution: Provide unnormalized return attribution if use this as info weights instead of average uniqueness.
         :param vertical_touch_weights: Provide vertical touch weights if you want to apply them to the final weights.
+            NaN values (vertical touches with a disabled horizontal barrier) are treated as neutral (1.0).
         :param time_decay_intercept: The intercept for the time decay function. 1.0 means no decay, 0.0 means full decay. Negative values will erase the oldest portion of the weights.
         :param labels: Provide labels if you want to apply class balancing to the final weights.
         :return: A pandas Dataframe containing the weight parts and the combined weights.
@@ -446,6 +461,7 @@ class SampleWeights:
             combined_weights = time_decay_weights * avg_uniqueness.values
 
         if vertical_touch_weights is not None:
+            vertical_touch_weights = vertical_touch_weights.fillna(1.0)
             out_df["vertical_touch_weights"] = vertical_touch_weights.values
             combined_weights = combined_weights * vertical_touch_weights.values
 

@@ -296,7 +296,7 @@ def test_average_uniqueness_return_types():
     assert isinstance(weights, np.ndarray)
     assert isinstance(concurrency, np.ndarray)
     assert weights.dtype == np.float64
-    assert concurrency.dtype == np.int16
+    assert concurrency.dtype == np.int32
 
 
 def test_average_uniqueness_large_dataset():
@@ -326,7 +326,7 @@ def test_average_uniqueness_large_dataset():
 
     # Concurrency should be non-negative integers
     assert np.all(concurrency >= 0)
-    assert concurrency.dtype == np.int16
+    assert concurrency.dtype == np.int32
 
 
 if __name__ == "__main__":
