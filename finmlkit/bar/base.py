@@ -261,6 +261,9 @@ class BarBuilderBase(ABC):
         if price_tick_size is None:
             # Infer price tick size
             price_tick_size = comp_price_tick_size(self.trades_df['price'].values)
+            if price_tick_size == 0.0:
+                raise ValueError("Cannot infer the price tick size because all sampled prices are equal. "
+                                 "Pass `price_tick_size` explicitly.")
         logger.info(f"Price tick size is set to: {price_tick_size}")
 
         # Compute the footprint data
@@ -455,13 +458,13 @@ def comp_bar_directional_features(
     max_spread = np.zeros(n_bars, dtype=np.float32)
     mean_spread = np.zeros(n_bars, dtype=np.float32)
 
-    # Initialize cumulative min and max arrays with appropriate values
-    cum_ticks_min = np.full(n_bars, 1e9, dtype=np.int64)            # inf (large value)
-    cum_ticks_max = np.full(n_bars, -1e9, dtype=np.int64)                   # -inf (small value)
-    cum_volumes_min = np.full(n_bars, 1e9, dtype=np.float32)
-    cum_volumes_max = np.full(n_bars, -1e9, dtype=np.float32)
-    cum_dollars_min = np.full(n_bars, 1e9, dtype=np.float32)
-    cum_dollars_max = np.full(n_bars, -1e9, dtype=np.float32)
+    # Bars without buy or sell trades keep the zero values
+    cum_ticks_min = np.zeros(n_bars, dtype=np.int64)
+    cum_ticks_max = np.zeros(n_bars, dtype=np.int64)
+    cum_volumes_min = np.zeros(n_bars, dtype=np.float32)
+    cum_volumes_max = np.zeros(n_bars, dtype=np.float32)
+    cum_dollars_min = np.zeros(n_bars, dtype=np.float32)
+    cum_dollars_max = np.zeros(n_bars, dtype=np.float32)
 
     # Compute the bar directional features
     for i in prange(n_bars):
@@ -482,7 +485,9 @@ def comp_bar_directional_features(
         current_cum_spread = 0.0
 
         # Initialize previous tick sign for spread calculation
-        if end > start:
+        if start == 0 and end >= start:
+            prev_tick_sign = trade_sides[0]  # The first trade of the dataset has no previous trade
+        elif end > start:
             prev_tick_sign = trade_sides[start - 1]  # Previous trade side at the start of the bar
         else:
             prev_tick_sign = 0  # Default value if no trades in bar
@@ -518,6 +523,13 @@ def comp_bar_directional_features(
             else:
                 continue
 
+            if current_tics_buy + current_tics_sell == 1:
+                # Seed the cumulative min and max values with the first trade
+                cum_ticks_min[i] = cum_ticks_max[i] = current_cum_ticks
+                cum_volumes_min[i] = cum_volumes_max[i] = current_cum_volumes
+                cum_dollars_min[i] = cum_dollars_max[i] = current_cum_dollars
+                continue
+
             # Update the cumulative min and max values
             cum_ticks_max[i] = max(cum_ticks_max[i], current_cum_ticks)
             cum_ticks_min[i] = min(cum_ticks_min[i], current_cum_ticks)
@@ -533,7 +545,8 @@ def comp_bar_directional_features(
         dollars_buy[i] = current_dollars_buy
         dollars_sell[i] = current_dollars_sell
         max_spread[i] = current_max_spread
-        mean_spread[i] = current_cum_spread / (current_tics_buy + current_tics_sell)
+        n_ticks = current_tics_buy + current_tics_sell
+        mean_spread[i] = current_cum_spread / n_ticks if n_ticks > 0 else 0.0
 
     return (
         ticks_buy, ticks_sell,
@@ -655,7 +668,7 @@ def comp_bar_footprints(
         - sell_imbalances_sum: Total number of sell imbalances per bar.
         - cot_price_levels: Price level with highest total volume per bar.
         - imb_max_run_signed: Longest signed imbalance run for each bar.
-        - vp_skew: Volume profile skew for each bar (positive = buy pressure above VWAP).
+        - vp_skew: Volume profile skew for each bar in [-1, 1] (positive = more volume above VWAP than below).
         - vp_gini: Volume profile Gini coefficient for each bar.
     """
     # TODO: [IDEA] New data structure; Preallocate Flat Arrays and Indices -> This enables parallelization
@@ -767,7 +780,8 @@ def comp_footprint_features(price_levels, buy_volumes, sell_volumes, imbalance_m
         - sell_imbalances: Boolean array where True indicates sell imbalance at the level.
         - imbalance_max_run_signed: Longest  signed imbalance run (number of consecutive imbalanced level)
         - cot_price_level: Price level with the highest total volume.
-        - vp_skew: Volume profile skew relative to vwap (positive = buy pressure above VWAP).
+        - vp_skew: Volume balance around VWAP in [-1, 1]: (volume above VWAP - volume below VWAP) / total volume.
+          Positive = more volume above VWAP; volume at VWAP counts on neither side.
         - vp_gini: Volume profile Gini coefficient (0 = concentrated, →1 = even distribution).
     """
     n_levels = len(price_levels)
@@ -829,18 +843,25 @@ def comp_footprint_features(price_levels, buy_volumes, sell_volumes, imbalance_m
     highest_cot_idx = np.argmax(total_volumes)
     cot_price_level = price_levels[highest_cot_idx]
 
-    # Calculate VWAP for skew computation
     vp_skew = 0.0
     vp_gini = 0.0
 
     if sum_total_volume > 0 and n_levels > 0:
-        # Calculate VWAP
-        vwap = np.sum(price_levels * total_volumes) / sum_total_volume
-
         # 1. Calculate volume profile skew
-        # Using the formula: skew = Σ(p-vwap) * vol) / tot_vol
-        price_deviation = price_levels - vwap
-        vp_skew = np.dot(price_deviation, total_volumes) / sum_total_volume
+        # Using the formula: skew = (vol above vwap - vol below vwap) / tot_vol
+        # float32 rounding of VWAP could put a level on the wrong side, so use float64 offsets from the first level
+        volumes = total_volumes.astype(np.float64)
+        level_offsets = (price_levels - price_levels[0]).astype(np.float64)
+        vwap_offset = np.sum(level_offsets * volumes) / np.sum(volumes)
+        volume_above = 0.0
+        volume_below = 0.0
+        for i in range(n_levels):
+            deviation = level_offsets[i] - vwap_offset
+            if deviation > 1e-9:
+                volume_above += volumes[i]
+            elif deviation < -1e-9:
+                volume_below += volumes[i]
+        vp_skew = (volume_above - volume_below) / np.sum(volumes)
 
         # 2. Calculate volume profile Gini coefficient
         # Using the formula: gini = 1 - Σ((vol_i / tot_vol) ** 2)

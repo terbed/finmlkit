@@ -218,14 +218,16 @@ def test_skew_extreme_concentration():
     sell = np.array([1.0, 1.0, 1.0, 5.0, 100.0])  # Most volume at highest price
 
     buy_imb, sell_imb, run_signed, cot, skew, gini = _run(price, buy, sell)
-    assert skew > 0  # Should be positive (volume heavily concentrated above VWAP)
+    # VWAP = 103.9: 300 above, 21 below
+    assert skew == pytest.approx(279 / 321)
 
     # Create clear negative skew - very heavy concentration at BOTTOM
     buy = np.array([200.0, 10.0, 1.0, 1.0, 1.0])  # Massive volume at lowest price
     sell = np.array([100.0, 5.0, 1.0, 1.0, 1.0])  # Most volume at lowest price
 
     buy_imb, sell_imb, run_signed, cot, skew, gini = _run(price, buy, sell)
-    assert skew < 0  # Should be negative (volume heavily concentrated below VWAP)
+    # VWAP = 100.1: 21 above, 300 below
+    assert skew == pytest.approx(-279 / 321)
 
 
 def test_skew_single_level_is_zero():
@@ -256,14 +258,34 @@ def test_skew_gradual_shift():
     sell = np.array([1.0, 5.0, 10.0, 50.0, 100.0])
 
     buy_imb, sell_imb, run_signed, cot, skew, gini = _run(price, buy, sell)
-    assert skew > 0  # Should be positive
+    # VWAP = 103.5: 200 above, 132 below
+    assert skew == pytest.approx(68 / 332)
 
     # Strong concentration at lower prices
     buy_rev = buy[::-1]
     sell_rev = sell[::-1]
 
     buy_imb, sell_imb, run_signed, cot, skew_rev, gini = _run(price, buy_rev, sell_rev)
-    assert skew_rev < 0  # Should be negative
+    assert skew_rev == pytest.approx(-68 / 332)
+
+
+@pytest.mark.parametrize("first_level", [100, 6_000_000])
+@pytest.mark.parametrize("volumes, expected", [
+    ([25.0, 75.0], 0.5),
+    ([75.0, 25.0], -0.5),
+    ([0.1, 0.7, 0.1], 0.0),  # The middle level equals VWAP and counts on neither side
+    ([10.0, 20.0, 0.0, 70.0], 0.4),
+])
+def test_skew_is_volume_balance_around_vwap(first_level, volumes, expected):
+    """Test skew magnitude, which must not depend on JIT compilation."""
+    price = np.arange(first_level, first_level + len(volumes), dtype=np.int32)
+    buy = np.array(volumes, dtype=np.float32)
+    sell = np.zeros_like(buy)
+    pure_python = getattr(comp_footprint_features, "py_func", comp_footprint_features)
+
+    skew = comp_footprint_features(price, buy, sell, 1.5)[4]
+    assert skew == pytest.approx(expected, abs=1e-12)
+    assert skew == pure_python(price, buy, sell, 1.5)[4]
 
 
 # ---------- FIXED: Gini Tests ----------
@@ -335,7 +357,8 @@ def test_skew_negative_below_vwap():
     buy = np.array([10, 15, 10, 5, 5])
     sell = np.array([150, 60, 20, 10, 5])
     buy_imb, sell_imb, run_signed, cot, skew, gini = _run(price, buy, sell)
-    assert skew < 0, f"skew should be <0, got {skew}"
+    # VWAP = 100.8: 130 above, 160 below
+    assert skew == pytest.approx(-30 / 290)
 
 
 def test_gini_bounds():

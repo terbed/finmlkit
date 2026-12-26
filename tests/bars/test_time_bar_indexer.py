@@ -265,7 +265,7 @@ def test_time_bar_indexer_large_dataset():
 
     # Generate sorted timestamps over 1 hour
     base_time = 1_600_000_000_000_000_000  # Example base timestamp
-    timestamps = np.sort(base_time + np.random.randint(0, 3600_000_000_000, n_trades))
+    timestamps = np.sort(base_time + np.random.randint(0, 3600_000_000_000, n_trades, dtype=np.int64))
     timestamps = timestamps.astype(np.int64)
 
     interval_seconds = 60.0  # 1-minute bars

@@ -2,6 +2,7 @@ import pandas as pd
 import numpy as np
 from typing import List, Dict, Optional, Union, Tuple, Any
 import datetime as dt
+from pandas.tseries.frequencies import to_offset
 from finmlkit.utils.log import get_logger
 import multiprocessing
 from tqdm import tqdm
@@ -419,6 +420,10 @@ class AddTimeBarH5:
         self.h5_path = h5_path
         self.keys = self._check_keys(keys)
 
+    @staticmethod
+    def _full_key(key: str) -> str:
+        return key if key.startswith('/trades/') else f'/trades/{key}'
+
     def _list_keys(self) -> list[str]:
         """
         List all available keys in the HDF5 file.
@@ -431,6 +436,7 @@ class AddTimeBarH5:
     def _check_keys(self, keys: list[str]):
         available_keys = self._list_keys()
         if keys:
+            keys = [self._full_key(key) for key in keys]
             missing_keys = [key for key in keys if key not in available_keys]
             if missing_keys:
                 raise KeyError(f"Missing keys: {missing_keys}\nAvailable keys: {available_keys}")
@@ -466,8 +472,9 @@ class AddTimeBarH5:
         logger = get_logger(__name__)
 
         # Derive timebar key from trade key
-        timebar_key = key.replace('/trades/', '/klines/')
-        month_key = key.split('/')[-1]
+        key = self._full_key(key)
+        month_key = key.removeprefix('/trades/')
+        timebar_key = f'/klines/{month_key}'
 
         # Check if time bars already exist
         with pd.HDFStore(self.h5_path, mode='r') as store:
@@ -789,6 +796,7 @@ class TimeBarReader:
             automatically extends to end of day. If None, includes all data through latest available.
         :param timeframe: Target resampling timeframe using pandas offset aliases
             (e.g., '5min', '1h', '1D', '1W'). If None, returns original 1-second bars.
+            Resampled bars are labelled by period start; '1W' bars run Monday to Sunday.
         :returns: DataFrame with datetime index and columns: open, high, low, close, volume, trades, vwap, median_trade_size.
             Empty DataFrame if no data found in specified range.
 
@@ -837,7 +845,9 @@ class TimeBarReader:
         original_end_time = None
         if end_time is not None and end_time.time() == dt.time(0, 0):
             original_end_time = end_time  # Store for later use in resampling
-            end_time = end_time + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+            end_time = end_time + pd.Timedelta(days=1)
+            if timeframe is None:
+                end_time -= pd.Timedelta(microseconds=1)
 
         # Find relevant keys
         relevant_keys = self._find_relevant_keys(start_time, end_time)
@@ -864,28 +874,28 @@ class TimeBarReader:
         df = pd.concat(dfs)
 
         # Filter by time range if needed - using the index
-        if start_time is not None or end_time is not None:
-            df = df[(df.index >= start_time if start_time is not None else True) &
-                   (df.index <= end_time if end_time is not None else True)]
+        if start_time is not None:
+            # Bars are labelled by close time: one closing exactly at start_time covers the preceding period
+            df = df[df.index >= start_time] if timeframe is None else df[df.index > start_time]
+        if end_time is not None:
+            df = df[df.index <= end_time]
 
         # Return original timeframe if no resampling requested
-        if timeframe is None:
+        if timeframe is None or df.empty:
             return df
 
-        # If we're resampling to a daily timeframe and we have an incomplete last day,
-        # we need to take special care
-        if timeframe.upper().endswith('D') and original_end_time is not None:
-            # Resample to the requested timeframe
-            resampled = self._resample(df, timeframe)
+        resampled = self._resample(df, timeframe)
 
-            # For daily bars, if the end date is specified without time component,
-            # exclude the last day if it's incomplete
-            last_valid_day = original_end_time - pd.Timedelta(days=1)
-            resampled = resampled[resampled.index <= last_valid_day]
-            return resampled
-        else:
-            # Resample to the requested timeframe normally
-            return self._resample(df, timeframe)
+        # Exclude a final daily or weekly period that the data or the requested range does not fully cover
+        if original_end_time is not None:
+            covered_until = min(end_time, self._list_time_range()[1])
+            if isinstance(to_offset(timeframe), pd.offsets.Week):
+                resampled = resampled[resampled.index + pd.Timedelta(days=7) <= covered_until]
+            elif timeframe.upper().endswith('D'):
+                complete = resampled.index + to_offset(timeframe) <= covered_until
+                resampled = resampled[complete | (resampled.index < original_end_time)]
+
+        return resampled
 
     def _resample(self, df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
         r"""Apply mathematically correct resampling aggregation to transform 1-second bars into target timeframe.
@@ -910,7 +920,13 @@ class TimeBarReader:
             percentile computation, making it suitable for high-frequency resampling operations.
         """
         # --- one grouper reused everywhere ---------------------------------
-        grouper = df.index.floor(timeframe)  # fast vectorised
+        # Bars are labelled by close time, so a bar closing on a boundary belongs to the period before it
+        covered = df.index - pd.Timedelta(1, unit='ns')
+        offset = to_offset(timeframe)
+        if isinstance(offset, pd.offsets.Week) and offset.n == 1:
+            grouper = covered.to_period(offset.freqstr).start_time
+        else:
+            grouper = covered.floor(timeframe)  # fast vectorised
 
         # ---------- OHLCV & trade-count aggregation -----------------------
         resampled = df.groupby(grouper, sort=False).agg({

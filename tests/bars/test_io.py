@@ -60,7 +60,7 @@ def test_timebarreader_list_and_range_and_resample(tmp_path):
     h5file = tmp_path / 'klines.h5'
 
     # Build synthetic 1s OHLCV for one minute subset (6 seconds)
-    idx = pd.date_range('2021-01-01', periods=6, freq='S')
+    idx = pd.date_range('2021-01-01 00:00:01', periods=6, freq='S')
     df = pd.DataFrame({
         'open':   [10, 11, 12, 13, 14, 15],
         'high':   [11, 12, 13, 14, 15, 16],

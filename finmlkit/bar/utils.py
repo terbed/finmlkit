@@ -66,7 +66,18 @@ def comp_price_tick_size(prices: NDArray[np.float64]) -> float:
         return 0.0
 
     diffs = np.diff(unique_prices)
-    scale = 10.0 ** (-np.floor(np.log10(np.min(diffs[diffs > 0]))))
+    base_scale = 10.0 ** (-np.floor(np.log10(np.min(diffs[diffs > 0]))))
+
+    # Raise the scale until every difference is an integer. Prices off any decimal grid (e.g. float32 noise)
+    # never get there and keep the leading digit scale, otherwise they would yield a near-zero tick size.
+    scale = base_scale
+    for extra_digits in range(7):
+        candidate_scale = base_scale * 10.0 ** extra_digits
+        scaled_diffs = diffs * candidate_scale
+        if np.all(np.abs(scaled_diffs - np.round(scaled_diffs)) < 1e-3):
+            scale = candidate_scale
+            break
+
     int_px = np.round(unique_prices * scale).astype(np.int64)
 
     # Calculate greatest common divisor
@@ -299,7 +310,7 @@ def merge_split_trades(
     merged_idx = 0
     for i in range(1, n):
         same_trade = (timestamps[i] == merged_timestamps[merged_idx] and
-                      abs(prices[i] - merged_prices[merged_idx]) < 1e-8)
+                      prices[i] == merged_prices[merged_idx])
 
         if with_side:
             same_trade &= is_buyer_maker[i] == (merged_side[merged_idx] == -1)

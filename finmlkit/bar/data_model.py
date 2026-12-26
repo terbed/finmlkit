@@ -171,6 +171,8 @@ class TradesData:
             self._data['is_buyer_maker'] = is_buyer_maker
         if side is not None:
             self._data['side'] = side
+            if is_buyer_maker is None and preprocess and merge_splits:
+                self._data['is_buyer_maker'] = side == -1
         self._orig_timestamp_unit = timestamp_unit if timestamp_unit else self._infer_timestamp_unit()
         self.name = name
 
@@ -179,6 +181,7 @@ class TradesData:
         self.id_gap_sizes = None
         self.id_gap_datetimes = None
         self.data_ok = None
+        self._had_duplicate_ids = False
         self.discontinuities = []  # List to store discontinuity information
         if preprocess:
             if id is None:
@@ -328,6 +331,7 @@ class TradesData:
             self.data.drop_duplicates(subset='id', keep='first', inplace=True)
             logger.info("Duplicates in trade IDs have been removed.")
             self.data_ok = False
+            self._had_duplicate_ids = True
 
         self._validate_data()
 
@@ -372,6 +376,7 @@ class TradesData:
         """
         Convert timestamps to nanosecond representation.
         :raises ValueError: If timestamp format is invalid.
+        :raises TypeError: If timestamps are not integers.
         """
         # Infer or validate timestamp unit
         valid_units = ['s', 'ms', 'us', 'ns']
@@ -388,9 +393,10 @@ class TradesData:
         # Convert timestamp to nanoseconds
         logger.info('Converting timestamp to nanoseconds units for processing...')
         # trades.timestamp = pd.to_datetime(trades.timestamp, unit=timestamp_unit).astype(np.int64).values
-        # Work directly on the underlying NumPy array for better performance
-        factor = unit_scale_factor[self.orig_timestamp_unit]
-        self._data['timestamp'].values[:] = np.multiply(self.data['timestamp'].values, factor, dtype=np.int64)
+        timestamps = self._data['timestamp'].values
+        if not np.issubdtype(timestamps.dtype, np.integer):
+            raise TypeError(f"ts must be an integer array when preprocess is True, got {timestamps.dtype}")
+        self._data['timestamp'] = timestamps.astype(np.int64) * unit_scale_factor[self.orig_timestamp_unit]
 
     def _apply_timestamp_resolution(self, proc_res: Optional[str]) -> None:
         """
@@ -452,149 +458,166 @@ class TradesData:
             mode: str = "a",
             chunksize: int = 1_000_000,
             overwrite_month: bool = True,
-    ) -> str:
+    ) -> Union[str, list[str]]:
         r"""Persist trades data to HDF5 format with monthly partitioning and compression.
 
         Stores data under ``/trades/YYYY-MM`` groups for efficient range queries. Each month
         includes metadata for fast discovery and data integrity information when available.
+        Trades spanning several calendar months are split, each month being written to its own group.
 
         :param filepath: Destination HDF5 file path. Parent directories created automatically.
-        :param month_key: Override automatic monthly key derivation (format: "YYYY-MM").
+        :param month_key: Store all trades under this single key (format: "YYYY-MM") instead of splitting them by month.
         :param complib: Compression library ("blosc:lz4", "blosc:zstd", "zlib"). Default: "blosc:lz4".
         :param complevel: Compression level (0-9). Higher values increase compression ratio. Default: 1.
         :param mode: File access mode ("a" for append, "w" for overwrite). Default: "a".
         :param chunksize: Row chunk size for writing large datasets. Default: 1,000,000.
-        :param overwrite_month: Prompt for confirmation when overwriting existing monthly data. Default: True.
-        :returns: Full HDF5 key path used for storage (e.g., "/trades/2021-03").
-        :raises ValueError: If user declines to overwrite existing data or if data format is invalid.
+        :param overwrite_month: If True, a month that already exists is replaced and a warning is logged;
+            if False, the trades are appended to it. Default: True.
+        :returns: Full HDF5 key path used for storage (e.g., "/trades/2021-03"), or the chronological list of
+            key paths when the trades were split over several months.
         """
-        # ------------------------------------------------------------------
-        #  Derive the monthly key and ensure output path exists
-        # ------------------------------------------------------------------
-        if month_key is None:
-            first_dt = pd.to_datetime(self.data["timestamp"].iloc[0], unit="ns")
-            month_key = f"{first_dt.year:04d}-{first_dt.month:02d}"
-
-        h5_key = f"/trades/{month_key}"
-        meta_key = f"/meta/{month_key}"
-        integrity_key = f"/integrity/{month_key}"
-
         os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
 
-        # ------------------------------------------------------------------
-        #  Build an *indexed* frame for fast time‑slice queries
-        # ------------------------------------------------------------------
-        # frame = self.data.copy()
-        # frame["datetime"] = pd.to_datetime(frame["timestamp"], unit="ns")
-        # frame.set_index("datetime", inplace=True)
-        # It is already indexed!
+        # Already indexed by datetime for fast time-slice queries
         frame = self.data
+        months = pd.DatetimeIndex(frame["timestamp"].to_numpy()).to_period("M")
+        split_by_month = month_key is None and months.nunique() > 1
+        if split_by_month:
+            month_frames = [(str(month), rows) for month, rows in frame.groupby(months)]
+        else:
+            month_frames = [(month_key or str(months[0]), frame)]
 
-        # ------------------------------------------------------------------
-        #  Write / append to the store
-        # ------------------------------------------------------------------
         with pd.HDFStore(
                 filepath,
                 mode=mode,
                 complib=complib,
                 complevel=complevel,
         ) as store:
-            # Check if month data already exists
-            month_exists = h5_key in store
-            should_overwrite = False
+            h5_keys = []
+            for month, rows in month_frames:
+                integrity = self._month_integrity(month, len(rows)) if split_by_month else (
+                    self.data_ok, self.missing_pct, self.discontinuities)
+                h5_keys.append(self._write_month(store, month, rows, integrity, overwrite_month, chunksize))
 
-            if month_exists and overwrite_month:
-                # Prompt user for confirmation
-                #record_count = store.get_storer(h5_key).nrows
-                #user_input = input(
-                #    f"WARNING: Data for {month_key} already exists with {record_count:,} records.\n"
-                #    f"Do you want to overwrite it? [y/N]: "
-                #).lower()
-                #should_overwrite = user_input in ('y', 'yes')
+        return h5_keys if split_by_month else h5_keys[0]
 
-                should_overwrite = True
-                if not should_overwrite:
-                    user_input = input("Do you want to append to existing data instead? [Y/n]: ").lower()
-                    if user_input in ('n', 'no'):
-                        logger.info(f"Operation cancelled by user. No changes made to {month_key} data.")
-                        return h5_key
+    def _month_integrity(self, month_key: str, record_count: int) -> Tuple[Optional[bool], float, list]:
+        """
+        Restrict the integrity information of the whole dataset to one calendar month.
 
-            # Handle data writing
-            if month_exists and should_overwrite:
-                logger.info(f"Overwriting existing data for {month_key}...")
-                store.remove(h5_key)
-                store.remove(meta_key)
-                if integrity_key in store:
-                    store.remove(integrity_key)
-                store.put(
-                    key=h5_key,
-                    value=frame,
-                    format="table",
-                    data_columns=["timestamp"],
-                    index=False,
-                )
-            elif month_exists:
-                # Append using PyTables row‑wise interface (fast)
-                logger.info(f"Appending to existing data for {month_key}...")
-                store.append(
-                    key=h5_key,
-                    value=frame,
-                    format="table",
-                    data_columns=["timestamp"],
-                    index=False,
-                    chunksize=chunksize,
-                )
-            else:
-                # Create new month data
-                logger.info(f"Creating new data for {month_key}...")
-                store.put(
-                    key=h5_key,
-                    value=frame,
-                    format="table",
-                    data_columns=["timestamp"],
-                    index=False,
-                )
+        :param month_key: Month in "YYYY-MM" format.
+        :param record_count: Number of trades stored for the month.
+        :returns: Tuple of (data_ok, missing_pct, discontinuities). A gap crossing a month boundary is listed in the
+            months on both of its sides, while its missing trades are counted in the later one.
+        """
+        month = pd.Period(month_key, freq="M")
+        discontinuities = [
+            disc for disc in self.discontinuities
+            if month in (disc["pre_gap_time"].to_period("M"), disc["post_gap_time"].to_period("M"))
+        ]
+        data_ok = self.data_ok
+        if data_ok is False and not self._had_duplicate_ids:
+            data_ok = not discontinuities
 
-            # ------------------------------------------------------------------
-            #  Update lightweight per‑group metadata (fast group discovery later)
-            # ------------------------------------------------------------------
-            meta = pd.Series(
-                {
-                    "record_count": len(frame) if should_overwrite else (
-                        store.get_storer(h5_key).nrows if month_exists else len(frame)),
-                    "first_timestamp": int(frame["timestamp"].iloc[0]),
-                    "last_timestamp": int(frame["timestamp"].iloc[-1]),
-                    "data_integrity_ok": self.data_ok,  # Add integrity flag to main metadata
-                    "missing_pct": self.missing_pct     # Add count of discontinuities
-                }
+        missing_pct = 0
+        if self.id_gap_sizes is not None:
+            in_month = self.id_gap_datetimes.to_period("M") == month
+            missing_pct = float(self.id_gap_sizes[in_month].sum() / record_count * 100)
+
+        return data_ok, missing_pct, discontinuities
+
+    @staticmethod
+    def _write_month(store: pd.HDFStore, month_key: str, frame: pd.DataFrame,
+                     integrity: Tuple[Optional[bool], float, list], overwrite_month: bool, chunksize: int) -> str:
+        """
+        Write, replace or append the trades of one monthly group together with its metadata.
+
+        :returns: Full HDF5 key path of the group.
+        """
+        h5_key = f"/trades/{month_key}"
+        meta_key = f"/meta/{month_key}"
+        integrity_key = f"/integrity/{month_key}"
+        data_ok, missing_pct, discontinuities = integrity
+
+        month_exists = h5_key in store
+        should_overwrite = month_exists and overwrite_month
+
+        # Handle data writing
+        if month_exists and should_overwrite:
+            logger.warning(f"Overwriting {h5_key}: replacing {store.get_storer(h5_key).nrows:,} existing rows "
+                           f"with {len(frame):,} new rows.")
+            store.remove(h5_key)
+            store.remove(meta_key)
+            if integrity_key in store:
+                store.remove(integrity_key)
+            store.put(
+                key=h5_key,
+                value=frame,
+                format="table",
+                data_columns=["timestamp"],
+                index=False,
             )
-            store.put(meta_key, meta, format="fixed")
+        elif month_exists:
+            # Append using PyTables row‑wise interface (fast)
+            logger.info(f"Appending to existing data for {month_key}...")
+            store.append(
+                key=h5_key,
+                value=frame,
+                format="table",
+                data_columns=["timestamp"],
+                index=False,
+                chunksize=chunksize,
+            )
+        else:
+            # Create new month data
+            logger.info(f"Creating new data for {month_key}...")
+            store.put(
+                key=h5_key,
+                value=frame,
+                format="table",
+                data_columns=["timestamp"],
+                index=False,
+            )
 
-            # ------------------------------------------------------------------
-            #  Store data integrity information if discontinuities were found
-            # ------------------------------------------------------------------
-            if self.discontinuities:
-                # Convert discontinuities list to a DataFrame with string representation of objects
-                discontinuity_data = []
-                for disc in self.discontinuities:
-                    # Convert pandas Timestamp and Timedelta objects to strings to ensure serialization works
-                    disc_dict = {
-                        'start_id': disc['start_id'],
-                        'end_id': disc['end_id'],
-                        'missing_ids': disc['missing_ids'],
-                        'pre_gap_time_str': str(disc['pre_gap_time']),
-                        'post_gap_time_str': str(disc['post_gap_time']),
-                        'time_interval_str': str(disc['time_interval'])
-                    }
-                    discontinuity_data.append(disc_dict)
+        # ------------------------------------------------------------------
+        #  Update lightweight per‑group metadata (fast group discovery later)
+        # ------------------------------------------------------------------
+        meta = {
+            "record_count": len(frame),
+            "first_timestamp": int(frame["timestamp"].min()),
+            "last_timestamp": int(frame["timestamp"].max()),
+            "data_integrity_ok": data_ok,  # Add integrity flag to main metadata
+            "missing_pct": missing_pct     # Add count of discontinuities
+        }
+        if month_exists and not should_overwrite:
+            meta = _merge_month_metadata(store[meta_key], meta)
+        store.put(meta_key, pd.Series(meta), format="fixed")
 
-                # Save discontinuity data as DataFrame
-                if discontinuity_data:
-                    disc_df = pd.DataFrame(discontinuity_data)
-                    store.put(integrity_key, disc_df, format="table")
-                    logger.info(f"Saved {len(disc_df)} trade ID discontinuities to metadata.")
+        # ------------------------------------------------------------------
+        #  Store data integrity information if discontinuities were found
+        # ------------------------------------------------------------------
+        if discontinuities:
+            # Convert discontinuities list to a DataFrame with string representation of objects
+            discontinuity_data = []
+            for disc in discontinuities:
+                # Convert pandas Timestamp and Timedelta objects to strings to ensure serialization works
+                disc_dict = {
+                    'start_id': disc['start_id'],
+                    'end_id': disc['end_id'],
+                    'missing_ids': disc['missing_ids'],
+                    'pre_gap_time_str': str(disc['pre_gap_time']),
+                    'post_gap_time_str': str(disc['post_gap_time']),
+                    'time_interval_str': str(disc['time_interval'])
+                }
+                discontinuity_data.append(disc_dict)
 
-            logger.info(f"Successfully saved {len(frame):,} records for {month_key}")
+            # Save discontinuity data as DataFrame
+            if discontinuity_data:
+                disc_df = pd.DataFrame(discontinuity_data)
+                store.put(integrity_key, disc_df, format="table")
+                logger.info(f"Saved {len(disc_df)} trade ID discontinuities to metadata.")
+
+        logger.info(f"Successfully saved {len(frame):,} records for {month_key}")
 
         return h5_key
 
@@ -650,7 +673,8 @@ class TradesData:
         :param min_groups_for_mp: Minimum groups required to trigger multiprocessing. Default: 2.
         :returns: TradesData instance with loaded and concatenated data.
         :raises KeyError: If specified key doesn't exist or no groups match the time range.
-        :raises ValueError: If no data is successfully loaded from any group.
+        :raises ValueError: If no group holds any row in the requested slice.
+        :raises RuntimeError: If a monthly group cannot be read.
 
         Examples:
             Load specific month:
@@ -738,13 +762,9 @@ class TradesData:
                     # Collect results as they complete
                     for future in as_completed(future_to_key):
                         h5_key = future_to_key[future]
-                        try:
-                            df = future.result()
-                            if not df.empty:
-                                results_by_key[h5_key] = df
-                        except Exception as e:
-                            logger.error(f"Error loading {h5_key}: {str(e)}")
-                            # Continue with other groups instead of failing completely
+                        df = future.result()
+                        if not df.empty:
+                            results_by_key[h5_key] = df
 
                 # Add results to frames in the same order as h5_keys to maintain chronology
                 for h5_key in h5_keys:
@@ -760,19 +780,10 @@ class TradesData:
         if not use_multiprocessing:
             logger.info(f"Loading {len(h5_keys)} groups sequentially...")
 
-            with pd.HDFStore(filepath, mode="r") as store:
-                for h5_key in h5_keys:
-                    try:
-                        if where:
-                            df = store.select(h5_key, where=where)
-                        else:
-                            df = store[h5_key]
-
-                        if not df.empty:
-                            frames.append(df)
-                    except Exception as e:
-                        logger.error(f"Error loading {h5_key}: {str(e)}")
-                        continue
+            for h5_key in h5_keys:
+                df = _load_single_h5_group((filepath, h5_key, where))
+                if not df.empty:
+                    frames.append(df)
 
         if not frames:
             raise ValueError("No data was successfully loaded from any HDF5 group.")
@@ -815,7 +826,7 @@ class FootprintData:
     :param sell_imbalances_sum: Optional total sell imbalance counts per bar.
     :param buy_imbalances_sum: Optional total buy imbalance counts per bar.
     :param imb_max_run_signed: Optional longest signed imbalance run for each bar.
-    :param vp_skew: Optional volume profile skew for each bar (positive = buy pressure above VWAP).
+    :param vp_skew: Optional volume profile skew for each bar in [-1, 1] (positive = more volume above VWAP than below).
     :param vp_gini: Optional volume profile Gini coefficient for each bar (0 = concentrated, →1 = even).
     """
     # Data attributes
@@ -1086,12 +1097,40 @@ class FootprintData:
 # --------
 # utils
 # --------
+def _merge_month_metadata(existing: pd.Series, appended: Dict) -> Dict:
+    """
+    Combine the stored metadata of a month with the metadata of a chunk appended to it.
+
+    :param existing: Metadata stored for the month before the append.
+    :param appended: Metadata describing only the appended chunk.
+    :returns: Metadata describing the whole month; missing_pct is weighted by record count.
+    """
+    record_count = int(existing["record_count"]) + appended["record_count"]
+    integrity_flags = [existing["data_integrity_ok"], appended["data_integrity_ok"]]
+    if any(not pd.isna(flag) and not flag for flag in integrity_flags):
+        data_integrity_ok = False
+    elif any(pd.isna(flag) for flag in integrity_flags):
+        data_integrity_ok = None
+    else:
+        data_integrity_ok = True
+
+    return {
+        "record_count": record_count,
+        "first_timestamp": min(int(existing["first_timestamp"]), appended["first_timestamp"]),
+        "last_timestamp": max(int(existing["last_timestamp"]), appended["last_timestamp"]),
+        "data_integrity_ok": data_integrity_ok,
+        "missing_pct": (existing["missing_pct"] * int(existing["record_count"])
+                        + appended["missing_pct"] * appended["record_count"]) / record_count,
+    }
+
+
 def _load_single_h5_group(args: Tuple[str, str, Optional[str]]) -> pd.DataFrame:
     """
     Helper function to load a single HDF5 group in a separate process.
 
     :param args: Tuple of (filepath, h5_key, where_clause)
     :returns: DataFrame with the loaded data
+    :raises RuntimeError: If the group cannot be read.
     """
     filepath, h5_key, where_clause = args
 
@@ -1103,9 +1142,7 @@ def _load_single_h5_group(args: Tuple[str, str, Optional[str]]) -> pd.DataFrame:
                 df = store[h5_key]
         return df
     except Exception as e:
-        # Return empty DataFrame with error info in case of failure
-        logger.error(f"Failed to load {h5_key} from {filepath}: {str(e)}")
-        return pd.DataFrame()
+        raise RuntimeError(f"Failed to load {h5_key} from {filepath}: {str(e)}") from e
 
 
 def _is_notebook_environment() -> bool:

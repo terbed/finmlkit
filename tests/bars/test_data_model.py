@@ -86,8 +86,8 @@ def test_preprocess_pipeline_and_rounding_and_side_inference(tmp_path):
     df_ok = _load_single_h5_group((str(h5_path), f'/trades/{month}', None))
     assert isinstance(df_ok, pd.DataFrame)
     assert not df_ok.empty
-    df_bad = _load_single_h5_group((str(h5_path), '/trades/2099-01', None))
-    assert isinstance(df_bad, pd.DataFrame) and df_bad.empty
+    with pytest.raises(RuntimeError, match='/trades/2099-01'):
+        _load_single_h5_group((str(h5_path), '/trades/2099-01', None))
 
     # environment detector returns a bool
     assert isinstance(_is_notebook_environment(), bool)
