@@ -487,7 +487,7 @@ def comp_bar_directional_features(
         # Initialize previous tick sign for spread calculation
         if start == 0 and end >= start:
             prev_tick_sign = trade_sides[0]  # The first trade of the dataset has no previous trade
-        elif end > start:
+        elif end >= start:
             prev_tick_sign = trade_sides[start - 1]  # Previous trade side at the start of the bar
         else:
             prev_tick_sign = 0  # Default value if no trades in bar
