@@ -73,7 +73,7 @@ def _tick_bar_indexer(
     tick_bar_indices = NumbaList()
     tick_bar_indices.append(0)  # First tick is always marked
 
-    cum_ticks = 1  # Start counting from the first tick
+    cum_ticks = 0  # Trade 0 only opens the first bar and is not part of it, so it is not counted
 
     for i in range(1, n):
         cum_ticks += 1
@@ -105,7 +105,7 @@ def _volume_bar_indexer(
     volume_bar_indices = NumbaList()
     volume_bar_indices.append(0)
 
-    cum_volume = volumes[0]  # Start counting from the first tick
+    cum_volume = 0.  # Trade 0 only opens the first bar and is not part of it, so it is not counted
     for i in range(1, n):
         cum_volume += volumes[i]
         if cum_volume >= threshold:
@@ -139,12 +139,13 @@ def _dollar_bar_indexer(
     dollar_bar_indices = NumbaList()
     dollar_bar_indices.append(0)
 
-    cum_dollar = prices[0] * volumes[0]
+    cum_dollar = 0.  # Trade 0 only opens the first bar and is not part of it, so it is not counted
     for i in range(1, n):
         cum_dollar += prices[i] * volumes[i]
         if cum_dollar >= threshold:
             dollar_bar_indices.append(i)
-            cum_dollar = cum_dollar - threshold
+            # No carry-over, as in volume bars: the closing trade's full value is already in this bar
+            cum_dollar = 0.
 
     return dollar_bar_indices
 
