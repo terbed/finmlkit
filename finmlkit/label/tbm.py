@@ -103,6 +103,7 @@ def triple_barrier(
         # ---------- Evaluate the path -----------
         side_mult = side[i_event]
         touch_idx = t1_idx
+        barrier_hit = False
         max_urbr = 0.0
         max_lrbr = 0.0
         base_price = log_close[t0_idx]  # Base price for calculating returns
@@ -110,8 +111,9 @@ def triple_barrier(
         for j in range(t0_idx + 1, t1_idx + 1):
 
             dur_ns = timestamps[j] - t0  # Duration in nanoseconds
-            if dur_ns < min_close_time_ns:
-                # Cannot close until the minimum open time is reached
+            if dur_ns < min_close_time_ns and j < t1_idx:
+                # Cannot close until the minimum open time is reached. The last price in the window still holds
+                # at that time, so it is always evaluated.
                 continue
 
             ret = (log_close[j] - base_price) * side_mult
@@ -125,11 +127,9 @@ def triple_barrier(
                 max_lrbr = max(max_lrbr, ret / lower_barrier)
 
             # Check if we touch the barrier
-            if ret >= upper_barrier:
+            if ret >= upper_barrier or ret <= lower_barrier:
                 touch_idx = j
-                break
-            if ret <= lower_barrier:
-                touch_idx = j
+                barrier_hit = True
                 break
 
         # ---------- Assign the label and other values ------------
@@ -144,7 +144,7 @@ def triple_barrier(
             labels[i_event] = sign if sign != 0 else 1
 
 
-        if touch_idx == t1_idx:
+        if not barrier_hit:
             # Calculate the maximum return-barrier ratio based sample weight
             if ret > 0.:
                 max_rbr = max_urbr / (1 + max_lrbr)

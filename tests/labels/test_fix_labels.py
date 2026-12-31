@@ -87,6 +87,38 @@ def test_negative_infinity_disables_horizontal_barriers():
     assert touch_idxs_for((-np.inf, -np.inf)) == [60, 100, 140]
 
 
+def label_one_event(seconds, prices, vertical_barrier, side=None):
+    return [out[0] for out in triple_barrier(
+        T0 + (np.array(seconds) * SECOND).astype(np.int64), np.array(prices, dtype=np.float64), np.array([0]),
+        np.array([.01]), (1., 1.), vertical_barrier, 1., side, 0.)]
+
+
+@pytest.mark.parametrize("first_price, last_price, label", [(99.2, 101.1, 1), (100.8, 98.9, -1)])
+def test_barrier_hit_on_the_last_price_of_the_window_has_full_weight(first_price, last_price, label):
+    # The path first moves towards the opposite barrier, which lowers the weight of a vertical touch
+    prices = [100., first_price, last_price, last_price]
+    last_in_window = label_one_event([0, 10, 20, 40], prices, 20.)
+    inside_window = label_one_event([0, 10, 20, 25], prices, 30.)
+
+    assert last_in_window == inside_window
+    assert last_in_window == [label, 2, pytest.approx(np.log(last_price / 100.)), 1.]
+
+
+@pytest.mark.parametrize("price, side, label, weight", [
+    (95., None, -1, 1.),
+    (105., None, 1, 1.),
+    (99.5, None, -1, -np.log(.995) / .01),
+    (95., np.array([-1], dtype=np.int8), 1, 1.),
+    (95., np.array([1], dtype=np.int8), 0, 1.),
+])
+def test_window_without_trades_after_the_minimum_close_time(price, side, label, weight):
+    # The only trade comes 0.5 s after the event, before the minimum close time of 1 s
+    result = label_one_event([0, .5, 40], [100., price, 100.], 30., side)
+
+    sign = 1 if side is None else side[0]
+    assert result == [label, 1, pytest.approx(sign * np.log(price / 100.)), pytest.approx(weight)]
+
+
 def test_undefined_vertical_touch_weights_are_neutral():
     index = pd.to_datetime(TIMESTAMPS[:3])
     uniqueness = pd.Series([1., .5, .8], index=index)
