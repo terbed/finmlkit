@@ -68,6 +68,28 @@ def test_bollinger_recovers_after_nan(nan_idx):
     np.testing.assert_allclose(bollinger_percent_b(close, 10, 2.0), expected, rtol=1e-6, atol=1e-8)
 
 
+@pytest.mark.parametrize("step", [1.0, 0.1, 0.01])
+def test_bollinger_small_moves_at_a_high_price(step):
+    moves = np.cumsum(np.random.default_rng(4).choice([-1.0, 1.0], 2000))
+    # Shifting and scaling the price does not change %B
+    expected = bollinger_percent_b(moves, 20, 2.0)
+    np.testing.assert_allclose(bollinger_percent_b(100_000 + step * moves, 20, 2.0), expected, atol=1e-6)
+
+
+@pytest.mark.parametrize("price", [0.1, 60_010.37, 100_000.1])
+def test_bollinger_is_undefined_on_a_flat_window(price):
+    volatile = price * np.exp(np.cumsum(np.random.default_rng(5).normal(0, 1e-3, 200)))
+    result = bollinger_percent_b(np.r_[volatile, np.full(60, price)], 20, 2.0)
+    assert np.isfinite(result[19:200]).all()
+    assert np.isnan(result[-41:]).all()
+
+
+@pytest.mark.parametrize("num_std", [0.0, -2.0])
+def test_bollinger_is_undefined_without_a_positive_band_width(num_std):
+    close = 100.0 + np.cumsum(np.random.default_rng(6).normal(size=50))
+    assert np.isnan(bollinger_percent_b(close, 10, num_std)).all()
+
+
 def _ohlc(n, seed):
     rng = np.random.default_rng(seed)
     close = 100.0 + np.cumsum(rng.normal(size=n))
