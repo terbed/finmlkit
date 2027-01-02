@@ -188,9 +188,18 @@ class PctChange(SISOTransform):
         """
         Calculate the percentage change of a signal with a specified lag.
 
-        :param input_col: If DataFrame is passed, this is the column name to compute returns on.
-        :param periods: The lag period.
-        :return: The percentage change of the signal.
+        :param window: Number of periods to look back.
+        :param input_col: Column to compute returns on. Defaults to "close".
+
+        Compare each close with the close two periods earlier:
+
+        >>> import pandas as pd
+        >>> prices = pd.DataFrame({"close": [100.0, 102.0, 105.0]})
+        >>> returns = PctChange(window=2)(prices, backend="pd")
+        >>> returns.isna().tolist()
+        [True, True, False]
+        >>> round(float(returns.iloc[-1]), 2)
+        0.05
         """
         super().__init__(input_col, f"pctc{window}")
         self.window = window
