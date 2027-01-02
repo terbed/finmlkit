@@ -30,6 +30,7 @@ def rsi_wilder(close: NDArray[np.float64], window: int) -> NDArray[np.float64]:
     :param window: The number of periods to use for the RSI calculation, default is 14.
     :return: A one-dimensional numpy array of RSI values, same length as `close`. 100 when there is no average loss.
         Leading NaNs are skipped: the calculation starts at the first valid close.
+        After that, the changes into and out of a NaN close count as no change.
     """
     n = close.size
     out = np.empty(n, np.float64)
@@ -50,7 +51,7 @@ def rsi_wilder(close: NDArray[np.float64], window: int) -> NDArray[np.float64]:
         diff = close[i] - close[i - 1]
         if diff > 0.0:
             sum_gain += diff
-        else:
+        elif diff < 0.0:
             sum_loss += -diff
 
     avg_gain = sum_gain / window

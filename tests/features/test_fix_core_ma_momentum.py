@@ -45,6 +45,29 @@ def test_rsi_wilder_without_losses_matches_pandas_backend(close):
     np.testing.assert_allclose(result, RSIWilder(3)._pd(pd.DataFrame({"close": close})))
 
 
+@pytest.mark.parametrize("nan_idx", [[1], [2], [3], [2, 3], [0, 3]])
+def test_rsi_wilder_nan_in_first_window_counts_as_no_change(nan_idx):
+    window = 3
+    close = np.array(
+        [10.0, 11.0, 10.5, 12.0, 11.0, 11.5, 13.0, 12.5, 12.0, 14.0]
+    )
+    close[nan_idx] = np.nan
+
+    # Same rule as after the first window: no change next to a missing close
+    diff = np.nan_to_num(np.diff(close))
+    start = 1 if np.isnan(close[0]) else 0
+    gain = np.maximum(diff[start:start + window], 0.0).mean()
+    loss = np.maximum(-diff[start:start + window], 0.0).mean()
+    expected = np.full(close.size, np.nan)
+    for i in range(start + window, close.size):
+        if i > start + window:
+            gain = ((window - 1) * gain + max(diff[i - 1], 0.0)) / window
+            loss = ((window - 1) * loss + max(-diff[i - 1], 0.0)) / window
+        expected[i] = 100.0 * gain / (gain + loss) if loss > 0 else 100.0
+
+    np.testing.assert_allclose(rsi_wilder(close, window), expected)
+
+
 def _expected_stoch_k(close, low, high, length):
     lowest = pd.Series(low).rolling(length).min()
     highest = pd.Series(high).rolling(length).max()
