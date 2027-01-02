@@ -35,6 +35,15 @@ def test_first_bar_with_single_trade_has_no_spread():
     assert out[7].tolist() == [0., 50.]
 
 
+def test_single_trade_bar_compares_with_the_previous_trade_side():
+    # One trade per bar after the first trade: only the last trade flips side
+    out = comp_bar_directional_features(np.array([100., 101., 102.]), np.ones(3), np.array([0, 1, 2]),
+                                        np.array([1, 1, -1], dtype=np.int8))
+
+    assert out[6].tolist() == [0., 1.]  # mean_spread
+    assert out[7].tolist() == [0., 1.]  # max_spread
+
+
 def test_empty_time_bars_report_zero_directional_features():
     half = SECOND // 2
     trades = make_trades([T0 + half, T0 + half + 1000, T0 + 3 * SECOND + half, T0 + 3 * SECOND + half + 1000],
