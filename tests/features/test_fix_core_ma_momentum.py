@@ -3,9 +3,9 @@ import pandas as pd
 import pytest
 
 from finmlkit.feature.core.ma import ewma, sma
-from finmlkit.feature.core.momentum import roc, rsi_wilder
+from finmlkit.feature.core.momentum import roc, rsi_wilder, stoch_k
 from finmlkit.feature.core.volatility import true_range
-from finmlkit.feature.transforms import RSIWilder
+from finmlkit.feature.transforms import RSIWilder, StochK
 
 TRADES = np.array([3, 4, 4, 5, 7, 8, 9, 10], dtype=np.int64)
 
@@ -43,3 +43,90 @@ def test_rsi_wilder_without_losses_matches_pandas_backend(close):
     result = rsi_wilder(close, 3)
     assert result[3] == 100.0
     np.testing.assert_allclose(result, RSIWilder(3)._pd(pd.DataFrame({"close": close})))
+
+
+def _expected_stoch_k(close, low, high, length):
+    lowest = pd.Series(low).rolling(length).min()
+    highest = pd.Series(high).rolling(length).max()
+    return (100.0 * (pd.Series(close) - lowest) / (highest - lowest)).to_numpy()
+
+
+@pytest.mark.parametrize(
+    "col, nan_positions, length",
+    [
+        ("low", [3], 3),
+        ("high", [3], 3),
+        ("low", [0, 1], 3),
+        ("high", [0], 3),
+        ("low", [2, 3], 4),
+        ("high", [2, 4], 4),
+        ("close", [4], 3),
+        ("low", [5], 1),
+    ],
+)
+def test_stoch_k_nan_matches_rolling_minmax(col, nan_positions, length):
+    rng = np.random.default_rng(10)
+    n = 30
+    close = 100.0 + np.cumsum(rng.normal(0.0, 1.0, n))
+    high = close + rng.uniform(0.5, 2.0, n)
+    low = close - rng.uniform(0.5, 2.0, n)
+    data = {"close": close.copy(), "low": low.copy(), "high": high.copy()}
+    for pos in nan_positions:
+        data[col][pos] = np.nan
+
+    expected = _expected_stoch_k(data["close"], data["low"], data["high"], length)
+    result = stoch_k(data["close"], data["low"], data["high"], length)
+
+    np.testing.assert_allclose(result, expected, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+@pytest.mark.parametrize(
+    "low, high, close",
+    [
+        # NaN in low enters when outgoing bar is not the rolling min, then exits
+        (
+            np.array([8.0, 10.0, 12.0, np.nan, 13.0, 14.0, 15.0]),
+            np.array([15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0]),
+            np.array([12.0, 11.0, 14.0, 15.0, 16.0, 17.0, 18.0]),
+        ),
+        # NaN in high enters when outgoing bar is not the rolling max, then exits
+        (
+            np.array([8.0, 10.0, 12.0, 13.0, 14.0, 15.0, 16.0]),
+            np.array([15.0, 16.0, 22.0, np.nan, 19.0, 20.0, 21.0]),
+            np.array([12.0, 11.0, 14.0, 15.0, 16.0, 17.0, 18.0]),
+        ),
+        # NaN in low enters when outgoing bar is not the min (swallowed by min(lo, low[t])), then exits
+        (
+            np.array([10.0, 8.0, 12.0, np.nan, 13.0, 14.0, 15.0, 16.0]),
+            np.array([15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0]),
+            np.array([12.0, 10.0, 14.0, 15.0, 16.0, 17.0, 18.0, 19.0]),
+        ),
+    ],
+)
+def test_stoch_k_nan_entering_and_exiting_window(low, high, close):
+    expected = _expected_stoch_k(close, low, high, 3)
+    result = stoch_k(close, low, high, 3)
+
+    assert np.isfinite(result[-1])
+    np.testing.assert_allclose(result, expected, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_stoch_k_transform_propagates_nan_without_poisoning():
+    index = pd.date_range("2024-01-01", periods=7, freq="min")
+    df = pd.DataFrame(
+        {
+            "high": [15.0, 16.0, 17.0, 18.0, 19.0, 20.0, 21.0],
+            "low": [8.0, 10.0, 12.0, np.nan, 13.0, 14.0, 15.0],
+            "close": [12.0, 11.0, 14.0, 15.0, 16.0, 17.0, 18.0],
+        },
+        index=index,
+    )
+    expected = pd.Series(
+        _expected_stoch_k(
+            df["close"].to_numpy(), df["low"].to_numpy(), df["high"].to_numpy(), 3
+        ),
+        index=index,
+        name="stochk3",
+    )
+    result = StochK(3)(df)
+    pd.testing.assert_series_equal(result, expected)
