@@ -294,7 +294,7 @@ def realized_vol(
     return rv
 
 
-@njit(nogil=True)
+@njit(nogil=True, parallel=True)
 def bollinger_percent_b(close: NDArray[np.float64],
                         window: int,
                         num_std: float) -> NDArray[np.float64]:
@@ -313,47 +313,19 @@ def bollinger_percent_b(close: NDArray[np.float64],
     :return: Array of Bollinger Percent B values
     """
     n = close.size
-    out = np.empty(n, np.float64)
-    out[:window] = np.nan
-    if n < window:
-        return out
+    out = np.full(n, np.nan, dtype=np.float64)
 
-    # initialize rolling sum variables
-    rolling_sum = 0.0
-    rolling_sum_sq = 0.0
-    nan_count = 0
-    for k in range(window):
-        if np.isnan(close[k]):
-            nan_count += 1
-        else:
-            rolling_sum += close[k]
-            rolling_sum_sq += close[k] ** 2
-
-    mean = rolling_sum / window
-    var = (rolling_sum_sq - window * mean * mean) / (window - 1)
-    sd = np.sqrt(max(var, 0.0))
-    lower = mean - num_std * sd
-    upper = mean + num_std * sd
-    out[window - 1] = (close[window - 1] - lower) / (upper - lower) if upper > lower and nan_count == 0 else np.nan
-
-    for i in range(window, n):
-        # rolling update
-        if np.isnan(close[i]):
-            nan_count += 1
-        else:
-            rolling_sum += close[i]
-            rolling_sum_sq += close[i] ** 2
-        if np.isnan(close[i - window]):
-            nan_count -= 1
-        else:
-            rolling_sum -= close[i - window]
-            rolling_sum_sq -= close[i - window] ** 2
-        mean = rolling_sum / window
-        var = (rolling_sum_sq - window * mean ** 2) / (window - 1)
-        sd = np.sqrt(max(var, 0.0))
-        lower = mean - num_std * sd
-        upper = mean + num_std * sd
-        out[i] = (close[i] - lower) / (upper - lower) if upper > lower and nan_count == 0 else np.nan
+    for i in prange(window - 1, n):
+        window_data = close[i - window + 1: i + 1]
+        mean = np.mean(window_data)
+        # Sum the squared deviations: a running sum of squares loses the variance when it is small next to the price
+        sd = np.sqrt(np.sum((window_data - mean) ** 2) / (window - 1))
+        # Round-off leaves a tiny non-zero sd on a flat window; a NaN in the window also ends up here
+        if sd > window * np.finfo(np.float64).eps * abs(mean):
+            lower = mean - num_std * sd
+            upper = mean + num_std * sd
+            if upper > lower:
+                out[i] = (close[i] - lower) / (upper - lower)
 
     return out
 
