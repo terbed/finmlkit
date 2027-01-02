@@ -94,25 +94,65 @@ def stoch_k(
     if n < length:
         return out
 
-    # initial window
-    lo = np.min(low[:length])
-    hi = np.max(high[:length])
-    out[length - 1] = 100.0 * (close[length - 1] - lo) / (hi - lo) if hi > lo else np.nan
+    # initial window; lo_idx/hi_idx == -1 tracks a NaN in the current window
+    lo_idx = np.argmin(low[:length])
+    lo = np.float64(low[lo_idx])
+    if np.isnan(lo):
+        lo_idx = -1
+
+    hi_idx = np.argmax(high[:length])
+    hi = np.float64(high[hi_idx])
+    if np.isnan(hi):
+        hi_idx = -1
+
+    out[length - 1] = (
+        100.0 * (close[length - 1] - lo) / (hi - lo)
+        if (lo_idx >= 0 and hi_idx >= 0 and hi > lo)
+        else np.nan
+    )
 
     # rolling update
     for t in range(length, n):
-        # update window min/max efficiently
-        # if the outgoing bar was the min/max we need full recompute;
-        # otherwise only compare the new bar.
+        # Track min/max indices and NaN presence so NaNs neither get swallowed nor poison later windows
         out_idx = t - length
+        win_start = out_idx + 1
 
-        if low[out_idx] == lo or high[out_idx] == hi:
-            lo = np.min(low[t - length + 1:t + 1])
-            hi = np.max(high[t - length + 1:t + 1])
-        else:
-            lo = min(lo, low[t])
-            hi = max(hi, high[t])
+        if lo_idx == -1:
+            if np.isnan(low[out_idx]):
+                lo_idx = win_start + np.argmin(low[win_start : t + 1])
+                lo = np.float64(low[lo_idx])
+                if np.isnan(lo):
+                    lo_idx = -1
+        elif np.isnan(low[t]):
+            lo_idx = -1
+            lo = np.nan
+        elif low[t] <= lo:
+            lo = np.float64(low[t])
+            lo_idx = t
+        elif out_idx == lo_idx:
+            lo_idx = win_start + np.argmin(low[win_start : t + 1])
+            lo = np.float64(low[lo_idx])
+            if np.isnan(lo):
+                lo_idx = -1
 
-        out[t] = 100.0 * (close[t] - lo) / (hi - lo) if hi > lo else np.nan
+        if hi_idx == -1:
+            if np.isnan(high[out_idx]):
+                hi_idx = win_start + np.argmax(high[win_start : t + 1])
+                hi = np.float64(high[hi_idx])
+                if np.isnan(hi):
+                    hi_idx = -1
+        elif np.isnan(high[t]):
+            hi_idx = -1
+            hi = np.nan
+        elif high[t] >= hi:
+            hi = np.float64(high[t])
+            hi_idx = t
+        elif out_idx == hi_idx:
+            hi_idx = win_start + np.argmax(high[win_start : t + 1])
+            hi = np.float64(high[hi_idx])
+            if np.isnan(hi):
+                hi_idx = -1
+
+        out[t] = 100.0 * (close[t] - lo) / (hi - lo) if (lo_idx >= 0 and hi_idx >= 0 and hi > lo) else np.nan
 
     return out
