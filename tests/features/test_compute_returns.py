@@ -5,6 +5,7 @@ import os
 #os.environ['NUMBA_DISABLE_JIT'] = '1'  # Disable JIT for testing (we can debug numba functions this way)
 
 from finmlkit.feature.core.utils import comp_lagged_returns
+from finmlkit.feature.transforms import ReturnT
 from numpy.testing import assert_allclose
 
 
@@ -224,3 +225,73 @@ def test_returns_equivalence_irregular_data():
 
     # Assert that the returns are close
     assert_allclose(returns_numba_clean.values, returns_pandas_clean.values, rtol=1e-5, atol=1e-8)
+
+
+@pytest.mark.parametrize("freq, window_us", [("1us", 1), ("100us", 100), ("300us", 300)])
+def test_lagged_returns_modern_nanosecond_timestamps(freq, window_us):
+    dates = pd.date_range(start="2024-01-01 09:30:00", periods=200, freq=freq)
+    prices = np.arange(1.0, len(dates) + 1.0, dtype=np.float64)
+    timestamps = dates.as_unit("ns").asi8
+
+    result = comp_lagged_returns(timestamps, prices, window_us * 1e-6, is_log=False)
+    expected = np.r_[np.nan, 1.0 / np.arange(1, len(dates))]
+
+    assert_allclose(result, expected, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_lagged_returns_exact_nanosecond_window_boundary():
+    base = pd.Timestamp("2024-01-01").value
+    offsets_ns = np.array(
+        [0, 50, 100, 999_999_900, 1_000_000_000, 1_000_000_100],
+        dtype=np.int64,
+    )
+    timestamps = base + offsets_ns
+    close = np.array([100.0, 101.0, 102.0, 103.0, 104.0, 108.0], dtype=np.float64)
+
+    # At +999_999_900ns (< 1s), no earlier observation is <= target_time (-100ns), so NaN.
+    # At +1_000_000_000ns (== 1s), lag is index 0 (100.0).
+    # At +1_000_000_100ns, lag is index 2 (102.0).
+    expected = np.array(
+        [np.nan, np.nan, np.nan, np.nan, 104.0 / 100.0 - 1.0, 108.0 / 102.0 - 1.0]
+    )
+
+    for is_log in (False, True):
+        result = comp_lagged_returns(timestamps, close, 1.0, is_log=is_log)
+        exp = np.log1p(expected) if is_log else expected
+        assert_allclose(result, exp, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_lagged_returns_epoch_translation_invariance():
+    offsets_ns = np.array([0, 100_000, 200_000, 300_000, 400_000], dtype=np.int64)
+    close = np.array([100.0, 102.0, 101.0, 105.0, 103.0], dtype=np.float64)
+    epoch = pd.Timestamp("2024-06-01").value
+
+    for window_sec in (1e-6, 1e-4, 1e-3, 1.0):
+        r_epoch = comp_lagged_returns(offsets_ns, close, window_sec, is_log=False)
+        r_modern = comp_lagged_returns(
+            epoch + offsets_ns, close, window_sec, is_log=False
+        )
+        assert_allclose(r_modern, r_epoch, rtol=1e-12, atol=1e-12, equal_nan=True)
+
+
+def test_lagged_returns_empty_input():
+    result = comp_lagged_returns(
+        np.array([], dtype=np.int64),
+        np.array([], dtype=np.float64),
+        1.0,
+        is_log=False,
+    )
+    assert result.size == 0
+    assert result.dtype == np.float64
+
+
+def test_returnt_transform_modern_submillisecond_precision():
+    dates = pd.date_range(start="2024-01-01 09:30:00", periods=50, freq="100us")
+    df = pd.DataFrame(
+        {"close": np.arange(1.0, len(dates) + 1.0, dtype=np.float64)}, index=dates
+    )
+
+    result = ReturnT(pd.Timedelta(microseconds=100))(df)
+    expected = np.r_[np.nan, 1.0 / np.arange(1, len(dates))]
+
+    assert_allclose(result.to_numpy(), expected, rtol=1e-12, atol=1e-12, equal_nan=True)

@@ -30,13 +30,22 @@ def comp_lagged_returns(timestamps: NDArray[np.int64], close: NDArray[np.float64
         Division by zero results in `inf`. If no valid lagged index is found, the return is `NaN`.
     """
     # return window should be greater than zero
-    if return_window_sec <= 0:
+    if not (return_window_sec > 0) or not np.isfinite(return_window_sec):
         raise ValueError("The return window must be greater than zero.")
 
     n = len(close)
     returns = np.empty(n, dtype=np.float64)
     returns.fill(np.nan)
-    ret_window_ns = return_window_sec * 1e9
+    if n == 0:
+        return returns
+
+    # Keep the window in int64 nanoseconds so epoch-scale timestamps do not lose precision in float64
+    ret_window_ns_f = np.round(return_window_sec * 1e9)
+    if ret_window_ns_f >= 9.223372036854775e18:
+        return returns
+    ret_window_ns = np.int64(ret_window_ns_f) if ret_window_ns_f >= 1.0 else np.int64(1)
+    if ret_window_ns > timestamps[-1] - timestamps[0]:
+        return returns
 
     # Find the first index where the lookback window is fully contained
     start_idx = np.searchsorted(timestamps, timestamps[0] + ret_window_ns, side='left')
